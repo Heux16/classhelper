@@ -20,6 +20,7 @@
     "expo-web-browser": "~58.1.0",
     "lucide-react-native": "^1.96.0",
     "react": "19.3.0",
+    "react-dom": "19.3.0",
     "react-native": "0.88.2",
     "react-native-android-widget": "^0.26.1",
     "react-native-gesture-handler": "~3.3.0",
