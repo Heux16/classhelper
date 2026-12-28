@@ -2,13 +2,19 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 import {
   ApiError,
   api,
+  type AcademicHoliday,
   type Announcement,
   type AppNotification,
   type Assignment,
+  type AttendanceStatus,
+  type AttendanceSummaryResponse,
   type AuthUser,
   type Course,
   type CourseMaterial,
+  type DayScheduleResponse,
+  type ScheduleSession,
   type SyncStats,
+  type TimetableSlot,
   type UserPreferences,
 } from "./api/client";
 import { AnnouncementsView } from "./components/AnnouncementsView";
@@ -16,12 +22,20 @@ import { AppShell, type ActiveTab } from "./components/AppShell";
 import { DeadlinesView } from "./components/DeadlinesView";
 import { MaterialsView } from "./components/MaterialsView";
 import { NotificationsView } from "./components/NotificationsView";
+import { ScheduleView, type ScheduleSubTab } from "./components/ScheduleView";
 import { SettingsView } from "./components/SettingsView";
 import { SignInView } from "./components/SignInView";
 import { ToastBanner, type ToastItem } from "./components/ToastBanner";
 import { useNotificationStream } from "./hooks/useNotificationStream";
 import { useNow } from "./hooks/useNow";
 import { usePushNotifications } from "./hooks/usePushNotifications";
+
+function getLocalIsoDate(dateObj = new Date()): string {
+  const y = dateObj.getFullYear();
+  const m = String(dateObj.getMonth() + 1).padStart(2, "0");
+  const d = String(dateObj.getDate()).padStart(2, "0");
+  return `${y}-${m}-${d}`;
+}
 
 export default function App() {
   const [user, setUser] = useState<AuthUser | null>(null);
@@ -35,8 +49,14 @@ export default function App() {
   const [notifications, setNotifications] = useState<AppNotification[]>([]);
   const [unreadCount, setUnreadCount] = useState(0);
   const [preferences, setPreferences] = useState<UserPreferences | null>(null);
+  const [todaySchedule, setTodaySchedule] = useState<DayScheduleResponse | null>(null);
+  const [timetableSlots, setTimetableSlots] = useState<TimetableSlot[]>([]);
+  const [attendanceSummary, setAttendanceSummary] =
+    useState<AttendanceSummaryResponse | null>(null);
+  const [holidays, setHolidays] = useState<AcademicHoliday[]>([]);
 
   const [activeTab, setActiveTab] = useState<ActiveTab>("deadlines");
+  const [scheduleSubTab, setScheduleSubTab] = useState<ScheduleSubTab>("today");
   const [organizerInitialFilter, setOrganizerInitialFilter] = useState<string>("all");
   const [semesterScope, setSemesterScope] = useState<string>("current");
   const [selectedCourseId, setSelectedCourseId] = useState<number | null>(null);
@@ -63,6 +83,7 @@ export default function App() {
       const activeScope = scopeOverride ?? semesterScope;
       setDataLoading(true);
       try {
+        const todayIso = getLocalIsoDate();
         const [
           courseRes,
           assignRes,
@@ -70,6 +91,10 @@ export default function App() {
           matRes,
           notifRes,
           prefRes,
+          dayRes,
+          ttRes,
+          attRes,
+          holRes,
         ] = await Promise.all([
           api.listCourses("all", true),
           api.listAssignments({ semester: activeScope }),
@@ -77,6 +102,10 @@ export default function App() {
           api.listMaterials({ semester: activeScope }),
           api.listNotifications({ semester: activeScope, limit: 100 }),
           api.getPreferences(),
+          api.getDaySchedule(todayIso, activeScope),
+          api.listTimetable(activeScope),
+          api.getAttendanceSummary(activeScope),
+          api.listHolidays(),
         ]);
         setAllCourses(courseRes.items);
         setAssignments(assignRes.items);
@@ -85,6 +114,10 @@ export default function App() {
         setNotifications(notifRes.items);
         setUnreadCount(notifRes.unread_count);
         setPreferences(prefRes);
+        setTodaySchedule(dayRes);
+        setTimetableSlots(ttRes.items);
+        setAttendanceSummary(attRes);
+        setHolidays(holRes.items);
       } catch (err) {
         if (err instanceof ApiError && err.status === 401) {
           setUser(null);
@@ -504,6 +537,50 @@ export default function App() {
     }
   };
 
+  const refreshScheduleData = useCallback(async () => {
+    try {
+      const todayIso = getLocalIsoDate();
+      const [dayRes, ttRes, attRes, holRes] = await Promise.all([
+        api.getDaySchedule(todayIso, semesterScope),
+        api.listTimetable(semesterScope),
+        api.getAttendanceSummary(semesterScope),
+        api.listHolidays(),
+      ]);
+      setTodaySchedule(dayRes);
+      setTimetableSlots(ttRes.items);
+      setAttendanceSummary(attRes);
+      setHolidays(holRes.items);
+    } catch {
+      // Ignore transient refresh errors
+    }
+  }, [semesterScope]);
+
+  const handleMarkTodayAttendance = async (
+    session: ScheduleSession,
+    status: AttendanceStatus | null
+  ) => {
+    try {
+      await api.upsertAttendance({
+        class_date: todaySchedule?.date || getLocalIsoDate(),
+        timetable_slot_id: session.timetable_slot_id,
+        extra_class_id: session.extra_class_id,
+        status,
+      });
+      await refreshScheduleData();
+    } catch (err) {
+      pushToast({
+        tone: "error",
+        title: "Could not save attendance",
+        body: err instanceof Error ? err.message : "Please try again.",
+      });
+    }
+  };
+
+  const openScheduleTab = (subtab: ScheduleSubTab = "today") => {
+    setScheduleSubTab(subtab);
+    setActiveTab("schedule");
+  };
+
   const handleLogout = async () => {
     await api.logout();
     setUser(null);
@@ -568,8 +645,27 @@ export default function App() {
             onSelectCourse={setSelectedCourseId}
             onUpdateAssignment={handleUpdateAssignment}
             onReclassifyAssignment={handleReclassifyAssignment}
+            todaySchedule={todaySchedule}
+            attendanceSummary={attendanceSummary}
+            hasAnyTimetableSlots={timetableSlots.length > 0}
+            onMarkTodayAttendance={handleMarkTodayAttendance}
+            onOpenScheduleTab={openScheduleTab}
             nowMs={nowMs}
             loading={dataLoading && assignments.length === 0}
+          />
+        ) : null}
+
+        {activeTab === "schedule" ? (
+          <ScheduleView
+            courses={scopedCourses}
+            semesterScope={semesterScope}
+            currentSemester={currentSemester}
+            initialSubTab={scheduleSubTab}
+            timetableSlots={timetableSlots}
+            attendanceSummary={attendanceSummary}
+            holidays={holidays}
+            onScheduleChanged={refreshScheduleData}
+            onToast={pushToast}
           />
         ) : null}
 

@@ -161,6 +161,90 @@ export interface DiscoveredSender {
   message_count: number;
 }
 
+export type ClassType = "lecture" | "lab" | "tutorial";
+export type AttendanceStatus = "present" | "absent" | "cancelled";
+
+export interface TimetableSlot {
+  id: number;
+  course_id: number;
+  course_name: string;
+  course_color_index: number;
+  course_semester: string | null;
+  day_of_week: number;
+  day_name: string;
+  start_time: string;
+  end_time: string;
+  duration_hours: 1 | 2;
+  class_type: ClassType;
+  room: string | null;
+}
+
+export interface AcademicHoliday {
+  id: number;
+  date: string;
+  name: string;
+  source: "manual" | "image";
+}
+
+export interface ScheduleSession {
+  session_key: string;
+  kind: "regular" | "extra";
+  timetable_slot_id: number | null;
+  extra_class_id: number | null;
+  course_id: number;
+  course_name: string;
+  course_color_index: number;
+  course_semester: string | null;
+  start_time: string;
+  end_time: string;
+  duration_hours: 1 | 2;
+  class_type: ClassType;
+  room: string | null;
+  note: string | null;
+  is_holiday_skipped: boolean;
+  attendance_status: AttendanceStatus | null;
+}
+
+export interface DayScheduleResponse {
+  date: string;
+  day_of_week: number;
+  day_name: string;
+  holiday: AcademicHoliday | null;
+  lunch_break: {
+    start_time: string;
+    end_time: string;
+    label: string;
+  };
+  sessions: ScheduleSession[];
+}
+
+export interface AttendanceMetric {
+  attended: number;
+  absent: number;
+  cancelled: number;
+  held: number;
+  percentage: number | null;
+  status: "safe" | "borderline" | "danger" | "none";
+  safe_to_miss: number;
+  need_to_attend: number;
+  message: string;
+}
+
+export interface CourseAttendanceSummary {
+  course_id: number;
+  course_name: string;
+  course_color_index: number;
+  course_semester: string | null;
+  by_hours: AttendanceMetric;
+  by_sessions: AttendanceMetric;
+}
+
+export interface AttendanceSummaryResponse {
+  items: CourseAttendanceSummary[];
+  overall_by_hours: AttendanceMetric;
+  overall_by_sessions: AttendanceMetric;
+}
+
 export class ApiError extends Error {
   status: number;
   constructor(status: number, message: string) {
@@ -402,5 +486,125 @@ export const api = {
     request<UserPreferences>("/api/v1/preferences", {
       method: "PATCH",
       body: JSON.stringify(patch),
+    }),
+  getDaySchedule: (dateStr: string, semester = "current") => {
+    const qs = new URLSearchParams();
+    qs.set("date", dateStr);
+    if (semester) qs.set("semester", semester);
+    return request<DayScheduleResponse>(`/api/v1/schedule/day?${qs.toString()}`);
+  },
+  listTimetable: (semester = "current") => {
+    const qs = new URLSearchParams();
+    if (semester) qs.set("semester", semester);
+    return request<{
+      items: TimetableSlot[];
+      lunch_break: { start_time: string; end_time: string; label: string };
+    }>(`/api/v1/schedule/timetable?${qs.toString()}`);
+  },
+  createTimetableSlot: (payload: {
+    course_id: number;
+    day_of_week: number;
+    start_time: string;
+    duration_hours: 1 | 2;
+    class_type: ClassType;
+    room?: string | null;
+  }) =>
+    request<TimetableSlot>("/api/v1/schedule/timetable", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+  updateTimetableSlot: (
+    slotId: number,
+    patch: {
+      course_id?: number;
+      day_of_week?: number;
+      start_time?: string;
+      duration_hours?: 1 | 2;
+      class_type?: ClassType;
+      room?: string | null;
+    }
+  ) =>
+    request<TimetableSlot>(`/api/v1/schedule/timetable/${slotId}`, {
+      method: "PATCH",
+      body: JSON.stringify(patch),
+    }),
+  deleteTimetableSlot: (slotId: number) =>
+    request<{ deleted: boolean; id: number }>(`/api/v1/schedule/timetable/${slotId}`, {
+      method: "DELETE",
+    }),
+  createExtraClass: (payload: {
+    course_id: number;
+    class_date: string;
+    start_time: string;
+    duration_hours: 1 | 2;
+    class_type: ClassType;
+    room?: string | null;
+    note?: string | null;
+  }) =>
+    request<ScheduleSession>("/api/v1/schedule/extra-classes", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+  deleteExtraClass: (extraId: number) =>
+    request<{ deleted: boolean; id: number }>(`/api/v1/schedule/extra-classes/${extraId}`, {
+      method: "DELETE",
+    }),
+  upsertAttendance: (payload: {
+    class_date: string;
+    timetable_slot_id?: number | null;
+    extra_class_id?: number | null;
+    status: AttendanceStatus | null;
+    note?: string | null;
+  }) =>
+    request<{
+      ok: boolean;
+      session_key: string;
+      status: AttendanceStatus | null;
+      course_summary: CourseAttendanceSummary;
+    }>("/api/v1/schedule/attendance", {
+      method: "PUT",
+      body: JSON.stringify(payload),
+    }),
+  getAttendanceSummary: (semester = "current") => {
+    const qs = new URLSearchParams();
+    if (semester) qs.set("semester", semester);
+    return request<AttendanceSummaryResponse>(
+      `/api/v1/schedule/attendance/summary?${qs.toString()}`
+    );
+  },
+  listHolidays: () => request<{ items: AcademicHoliday[] }>("/api/v1/schedule/holidays"),
+  createHoliday: (payload: {
+    start_date: string;
+    end_date?: string | null;
+    name: string;
+    source?: "manual" | "image";
+  }) =>
+    request<{ items: AcademicHoliday[] }>("/api/v1/schedule/holidays", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+  bulkSaveHolidays: (
+    items: Array<{ date: string; name: string; source?: "manual" | "image" }>
+  ) =>
+    request<{ saved: number; items: AcademicHoliday[] }>("/api/v1/schedule/holidays/bulk", {
+      method: "POST",
+      body: JSON.stringify({ items }),
+    }),
+  deleteHoliday: (holidayId: number) =>
+    request<{ deleted: boolean; id: number }>(`/api/v1/schedule/holidays/${holidayId}`, {
+      method: "DELETE",
+    }),
+  extractHolidaysFromImage: (payload: {
+    image_base64: string;
+    mime_type: string;
+    default_year?: number;
+    auto_save?: boolean;
+  }) =>
+    request<{
+      extracted: Array<{ date: string; name: string }>;
+      saved_count: number;
+    }>("/api/v1/schedule/holidays/extract-image", {
+      method: "POST",
+      body: JSON.stringify(payload),
     }),
 };

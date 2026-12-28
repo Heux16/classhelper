@@ -335,3 +335,93 @@ class GmailProcessedMessage(Base):
     processed_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), default=utcnow, nullable=False
     )
+
+
+class TimetableSlot(Base):
+    __tablename__ = "timetable_slots"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    user_id: Mapped[int] = mapped_column(
+        ForeignKey("users.id", ondelete="CASCADE"), index=True, nullable=False
+    )
+    course_id: Mapped[int] = mapped_column(
+        ForeignKey("courses.id", ondelete="CASCADE"), index=True, nullable=False
+    )
+    day_of_week: Mapped[int] = mapped_column(Integer, index=True, nullable=False)  # 0=Mon..6=Sun
+    start_time: Mapped[str] = mapped_column(String(5), nullable=False)  # "09:00"
+    end_time: Mapped[str] = mapped_column(String(5), nullable=False)  # "10:00" or "11:00"
+    duration_hours: Mapped[int] = mapped_column(Integer, default=1, nullable=False)
+    class_type: Mapped[str] = mapped_column(String(32), default="lecture", nullable=False)
+    room: Mapped[str | None] = mapped_column(String(128), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=utcnow, nullable=False
+    )
+
+
+class ExtraClass(Base):
+    __tablename__ = "extra_classes"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    user_id: Mapped[int] = mapped_column(
+        ForeignKey("users.id", ondelete="CASCADE"), index=True, nullable=False
+    )
+    course_id: Mapped[int] = mapped_column(
+        ForeignKey("courses.id", ondelete="CASCADE"), index=True, nullable=False
+    )
+    class_date: Mapped[str] = mapped_column(String(10), index=True, nullable=False)  # YYYY-MM-DD
+    start_time: Mapped[str] = mapped_column(String(5), nullable=False)
+    end_time: Mapped[str] = mapped_column(String(5), nullable=False)
+    duration_hours: Mapped[int] = mapped_column(Integer, default=1, nullable=False)
+    class_type: Mapped[str] = mapped_column(String(32), default="lecture", nullable=False)
+    room: Mapped[str | None] = mapped_column(String(128), nullable=True)
+    note: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=utcnow, nullable=False
+    )
+
+
+class AttendanceRecord(Base):
+    __tablename__ = "attendance_records"
+    __table_args__ = (
+        UniqueConstraint("user_id", "session_key", name="uq_attendance_user_session_key"),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    user_id: Mapped[int] = mapped_column(
+        ForeignKey("users.id", ondelete="CASCADE"), index=True, nullable=False
+    )
+    course_id: Mapped[int] = mapped_column(
+        ForeignKey("courses.id", ondelete="CASCADE"), index=True, nullable=False
+    )
+    class_date: Mapped[str] = mapped_column(String(10), index=True, nullable=False)  # YYYY-MM-DD
+    timetable_slot_id: Mapped[int | None] = mapped_column(
+        ForeignKey("timetable_slots.id", ondelete="SET NULL"), nullable=True
+    )
+    extra_class_id: Mapped[int | None] = mapped_column(
+        ForeignKey("extra_classes.id", ondelete="CASCADE"), nullable=True
+    )
+    session_key: Mapped[str] = mapped_column(String(128), nullable=False)
+    status: Mapped[str] = mapped_column(String(16), nullable=False)  # present | absent | cancelled
+    duration_hours: Mapped[int] = mapped_column(Integer, default=1, nullable=False)
+    note: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=utcnow, onupdate=utcnow, nullable=False
+    )
+
+
+class AcademicHoliday(Base):
+    __tablename__ = "academic_holidays"
+    __table_args__ = (
+        UniqueConstraint("user_id", "holiday_date", name="uq_holiday_user_date"),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    user_id: Mapped[int] = mapped_column(
+        ForeignKey("users.id", ondelete="CASCADE"), index=True, nullable=False
+    )
+    holiday_date: Mapped[str] = mapped_column(String(10), index=True, nullable=False)  # YYYY-MM-DD
+    name: Mapped[str] = mapped_column(String(255), nullable=False)
+    source: Mapped[str] = mapped_column(String(16), default="manual", nullable=False)  # manual | image
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=utcnow, nullable=False
+    )

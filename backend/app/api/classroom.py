@@ -21,10 +21,13 @@ from app.database import ensure_utc, utcnow
 from app.models import (
     Announcement,
     Assignment,
+    AttendanceRecord,
     Course,
     CourseMaterial,
+    ExtraClass,
     GmailProcessedMessage,
     Notification,
+    TimetableSlot,
     User,
 )
 from app.services.gmail_sync_service import sync_user_gmail
@@ -103,6 +106,24 @@ async def _purge_courses(
         delete(GmailProcessedMessage).where(
             GmailProcessedMessage.user_id == user_id,
             GmailProcessedMessage.course_id.in_(course_ids),
+        )
+    )
+    await session.execute(
+        delete(AttendanceRecord).where(
+            AttendanceRecord.user_id == user_id,
+            AttendanceRecord.course_id.in_(course_ids),
+        )
+    )
+    await session.execute(
+        delete(ExtraClass).where(
+            ExtraClass.user_id == user_id,
+            ExtraClass.course_id.in_(course_ids),
+        )
+    )
+    await session.execute(
+        delete(TimetableSlot).where(
+            TimetableSlot.user_id == user_id,
+            TimetableSlot.course_id.in_(course_ids),
         )
     )
     return len(courses)

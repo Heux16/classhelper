@@ -16,6 +16,7 @@ from app.api.gmail import router as gmail_router
 from app.api.notifications import router as notifications_router
 from app.api.preferences import router as preferences_router
 from app.api.push import router as push_router
+from app.api.schedule import router as schedule_router
 from app.config import Settings, get_settings
 from app.database import async_session_factory, engine, init_db
 from app.services.classroom_client import ClassroomClient
@@ -96,6 +97,7 @@ def create_app(
     app.include_router(notifications_router)
     app.include_router(push_router)
     app.include_router(preferences_router)
+    app.include_router(schedule_router)
 
     return app
 

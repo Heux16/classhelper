@@ -12,13 +12,21 @@ import {
   X,
 } from "lucide-react";
 import { useMemo, useState } from "react";
-import type { Assignment, Course } from "../api/client";
+import type {
+  Assignment,
+  AttendanceStatus,
+  AttendanceSummaryResponse,
+  Course,
+  DayScheduleResponse,
+  ScheduleSession,
+} from "../api/client";
 import {
   formatCountdown,
   formatLocalDeadline,
   getCourseColor,
 } from "../utils/time";
 import { AttachmentList } from "./AttachmentList";
+import { TodayScheduleStrip } from "./TodayScheduleStrip";
 
 interface DeadlinesViewProps {
   assignments: Assignment[];
@@ -37,6 +45,14 @@ interface DeadlinesViewProps {
     assignmentId: number,
     target: "material" | "announcement"
   ) => Promise<void>;
+  todaySchedule: DayScheduleResponse | null;
+  attendanceSummary: AttendanceSummaryResponse | null;
+  hasAnyTimetableSlots: boolean;
+  onMarkTodayAttendance: (
+    session: ScheduleSession,
+    status: AttendanceStatus | null
+  ) => Promise<void>;
+  onOpenScheduleTab: (subtab?: "today" | "timetable" | "holidays") => void;
   nowMs: number;
   loading: boolean;
 }
@@ -115,6 +131,11 @@ export function DeadlinesView({
   onSelectCourse,
   onUpdateAssignment,
   onReclassifyAssignment,
+  todaySchedule,
+  attendanceSummary,
+  hasAnyTimetableSlots,
+  onMarkTodayAttendance,
+  onOpenScheduleTab,
   nowMs,
   loading,
 }: DeadlinesViewProps) {
@@ -402,6 +423,14 @@ export function DeadlinesView({
           </div>
         </div>
       ) : null}
+
+      <TodayScheduleStrip
+        todaySchedule={todaySchedule}
+        attendanceSummary={attendanceSummary}
+        hasAnyTimetableSlots={hasAnyTimetableSlots}
+        onMarkAttendance={onMarkTodayAttendance}
+        onOpenScheduleTab={onOpenScheduleTab}
+      />
 
       {/* Single memorable focal spotlight */}
       <section className="mt-5 border border-[#0F6B54]/30 border-l-4 border-l-[#0F6B54] bg-white px-5 py-5">
