@@ -7,6 +7,7 @@ const hasGoogleServices =
 
 /** @type {import('expo/config').ExpoConfig} */
 module.exports = {
+  owner: "heux",
   name: "ClassHelper",
   slug: "classhelper",
   scheme: "classhelper",
@@ -119,6 +120,9 @@ module.exports = {
       process.env.EXPO_PUBLIC_API_BASE_URL || "https://frontend-seven-psi-67.vercel.app",
     router: {
       origin: false,
+    },
+    eas: {
+      projectId: "15f6b4da-6d07-419e-9ebd-9925e7461702",
     },
   },
 };
