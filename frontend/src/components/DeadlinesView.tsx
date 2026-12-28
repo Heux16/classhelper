@@ -1,0 +1,593 @@
+import {
+  CheckCircle2,
+  ChevronDown,
+  ChevronRight,
+  ExternalLink,
+  Search,
+  X,
+} from "lucide-react";
+import { useMemo, useState } from "react";
+import type { Assignment, Course } from "../api/client";
+import {
+  formatCountdown,
+  formatLocalDeadline,
+  getCourseColor,
+} from "../utils/time";
+import { AttachmentList } from "./AttachmentList";
+
+interface DeadlinesViewProps {
+  assignments: Assignment[];
+  courses: Course[];
+  totalCoursesCount: number;
+  currentSemester: string | null;
+  semesterScope: string;
+  onOpenOrganizer: () => void;
+  selectedCourseId: number | null;
+  onSelectCourse: (courseId: number | null) => void;
+  nowMs: number;
+  loading: boolean;
+}
+
+type StatusFilter = "all" | "active" | "missing" | "upcoming" | "turned_in";
+
+function statusLabel(assignment: Assignment): string {
+  switch (assignment.derived_status) {
+    case "missing":
+      return "Missing";
+    case "due_soon":
+      return "Due soon";
+    case "upcoming":
+      return "Upcoming";
+    case "no_due_date":
+      return "No due date";
+    case "graded":
+      return assignment.assigned_grade !== null && assignment.max_points !== null
+        ? `Graded ${assignment.assigned_grade}/${assignment.max_points}`
+        : "Graded";
+    case "turned_in":
+      return assignment.late ? "Turned in late" : "Turned in";
+  }
+}
+
+function statusColors(derived: Assignment["derived_status"]): string {
+  switch (derived) {
+    case "missing":
+      return "bg-[#FEF2F2] text-[#B91C1C] border-[#B91C1C]/25";
+    case "due_soon":
+      return "bg-[#FFFBEB] text-[#B45309] border-[#B45309]/25";
+    case "upcoming":
+      return "bg-[#E6F2EE] text-[#0F6B54] border-[#0F6B54]/25";
+    case "turned_in":
+    case "graded":
+      return "bg-[#EEF1EC] text-[#52625D] border-[#D9E0DB]";
+    default:
+      return "bg-[#F7F8F5] text-[#52625D] border-[#D9E0DB]";
+  }
+}
+
+function borderAccent(derived: Assignment["derived_status"]): string {
+  switch (derived) {
+    case "missing":
+      return "border-l-[#B91C1C]";
+    case "due_soon":
+      return "border-l-[#B45309]";
+    case "upcoming":
+      return "border-l-[#0F6B54]";
+    default:
+      return "border-l-[#D9E0DB]";
+  }
+}
+
+export function DeadlinesView({
+  assignments,
+  courses,
+  totalCoursesCount,
+  currentSemester,
+  semesterScope,
+  onOpenOrganizer,
+  selectedCourseId,
+  onSelectCourse,
+  nowMs,
+  loading,
+}: DeadlinesViewProps) {
+  const [statusFilter, setStatusFilter] = useState<StatusFilter>("all");
+  const [search, setSearch] = useState("");
+  const [selectedAssignment, setSelectedAssignment] = useState<Assignment | null>(null);
+  const [showCompleted, setShowCompleted] = useState(false);
+  const [bannerDismissed, setBannerDismissed] = useState(false);
+
+  const semesterBadge = useMemo(() => {
+    if (semesterScope === "current") {
+      return currentSemester ? currentSemester : null;
+    }
+    if (semesterScope === "all") return "All semesters";
+    if (semesterScope === "uncategorized") return "Uncategorized";
+    return semesterScope;
+  }, [semesterScope, currentSemester]);
+
+  const courseFiltered = useMemo(() => {
+    const q = search.trim().toLowerCase();
+    return assignments.filter((a) => {
+      if (selectedCourseId !== null && a.course_id !== selectedCourseId) return false;
+      if (q) {
+        const hay = `${a.title} ${a.description || ""} ${a.course_name}`.toLowerCase();
+        if (!hay.includes(q)) return false;
+      }
+      return true;
+    });
+  }, [assignments, selectedCourseId, search]);
+
+  const counts = useMemo(() => {
+    let missing = 0;
+    let dueSoon = 0;
+    let upcoming = 0;
+    let turnedIn = 0;
+    for (const a of courseFiltered) {
+      if (a.derived_status === "missing") missing += 1;
+      else if (a.derived_status === "due_soon") dueSoon += 1;
+      else if (a.derived_status === "upcoming") upcoming += 1;
+      else if (a.derived_status === "turned_in" || a.derived_status === "graded") turnedIn += 1;
+    }
+    return { missing, dueSoon, upcoming, turnedIn };
+  }, [courseFiltered]);
+
+  const spotlight = useMemo(() => {
+    const pendingWithDue = courseFiltered.filter(
+      (a) =>
+        a.due_at !== null &&
+        a.derived_status !== "turned_in" &&
+        a.derived_status !== "graded"
+    );
+    const futureOnly = pendingWithDue.filter((a) => Date.parse(a.due_at!) >= nowMs);
+    if (futureOnly.length > 0) return futureOnly[0];
+    if (pendingWithDue.length > 0) return pendingWithDue[0];
+    return null;
+  }, [courseFiltered, nowMs]);
+
+  const visibleList = useMemo(() => {
+    return courseFiltered.filter((a) => {
+      if (statusFilter === "active") {
+        return a.derived_status !== "turned_in" && a.derived_status !== "graded";
+      }
+      if (statusFilter === "missing") return a.derived_status === "missing";
+      if (statusFilter === "upcoming") {
+        return a.derived_status === "due_soon" || a.derived_status === "upcoming";
+      }
+      if (statusFilter === "turned_in") {
+        return a.derived_status === "turned_in" || a.derived_status === "graded";
+      }
+      return true;
+    });
+  }, [courseFiltered, statusFilter]);
+
+  const groups = useMemo(() => {
+    const missing = visibleList.filter((a) => a.derived_status === "missing");
+    const dueSoon = visibleList.filter((a) => a.derived_status === "due_soon");
+    const upcoming = visibleList.filter((a) => a.derived_status === "upcoming");
+    const noDue = visibleList.filter((a) => a.derived_status === "no_due_date");
+    const completed = visibleList.filter(
+      (a) => a.derived_status === "turned_in" || a.derived_status === "graded"
+    );
+    return { missing, dueSoon, upcoming, noDue, completed };
+  }, [visibleList]);
+
+  const renderGroup = (title: string, items: Assignment[]) => {
+    if (!items.length) return null;
+    return (
+      <section className="mt-6">
+        <div className="mb-2 flex items-center justify-between">
+          <h2 className="text-sm font-semibold text-[#14211D]">{title}</h2>
+          <span className="tabular-nums text-xs text-[#52625D]">{items.length}</span>
+        </div>
+        <div className="divide-y divide-[#D9E0DB] border border-[#D9E0DB] bg-white">
+          {items.map((item) => (
+            <button
+              key={item.id}
+              type="button"
+              onClick={() => setSelectedAssignment(item)}
+              className={`flex w-full flex-col gap-2 border-l-4 ${borderAccent(
+                item.derived_status
+              )} px-4 py-3.5 text-left transition-colors hover:bg-[#F7F8F5] sm:flex-row sm:items-center sm:justify-between`}
+            >
+              <div className="min-w-0 flex-1">
+                <div className="flex items-center gap-2">
+                  <span
+                    className="h-2 w-2 shrink-0 rounded-full"
+                    style={{ backgroundColor: getCourseColor(item.course_color_index) }}
+                  />
+                  <span className="truncate text-xs font-medium text-[#52625D]">
+                    {item.course_name}
+                  </span>
+                </div>
+                <p className="mt-1 truncate text-sm font-semibold text-[#14211D]">
+                  {item.title}
+                </p>
+                <p className="mt-0.5 text-xs text-[#52625D]">
+                  {formatLocalDeadline(item.due_at, item.has_due_time)}
+                </p>
+              </div>
+
+              <div className="flex shrink-0 items-center gap-3 sm:flex-col sm:items-end sm:gap-1">
+                <span
+                  className={`border px-2 py-0.5 text-xs font-medium ${statusColors(
+                    item.derived_status
+                  )}`}
+                >
+                  {statusLabel(item)}
+                </span>
+                {item.due_at &&
+                item.derived_status !== "turned_in" &&
+                item.derived_status !== "graded" ? (
+                  <span
+                    className={`tabular-nums text-xs font-semibold ${
+                      item.derived_status === "missing"
+                        ? "text-[#B91C1C]"
+                        : item.derived_status === "due_soon"
+                          ? "text-[#B45309]"
+                          : "text-[#14211D]"
+                    }`}
+                  >
+                    {formatCountdown(item.due_at, nowMs)}
+                  </span>
+                ) : null}
+              </div>
+            </button>
+          ))}
+        </div>
+      </section>
+    );
+  };
+
+  return (
+    <div>
+      <div className="flex flex-wrap items-baseline justify-between gap-2">
+        <div className="flex flex-wrap items-baseline gap-2.5">
+          <h1 className="font-display text-3xl font-medium tracking-tight text-[#14211D]">
+            Deadlines
+          </h1>
+          {semesterBadge ? (
+            <span className="border border-[#0F6B54]/25 bg-[#E6F2EE] px-2 py-0.5 text-xs font-medium text-[#0F6B54]">
+              {semesterBadge}
+            </span>
+          ) : null}
+        </div>
+        <div className="tabular-nums flex flex-wrap gap-4 text-xs text-[#52625D]">
+          <span>Overdue {counts.missing}</span>
+          <span>Due within 24h {counts.dueSoon}</span>
+          <span>Upcoming {counts.upcoming}</span>
+          <span>Turned in {counts.turnedIn}</span>
+        </div>
+      </div>
+
+      {totalCoursesCount > 0 && currentSemester === null && !bannerDismissed ? (
+        <div className="mt-4 flex flex-col justify-between gap-3 border border-[#D9E0DB] border-l-4 border-l-[#0F6B54] bg-white px-4 py-3 sm:flex-row sm:items-center">
+          <p className="text-xs text-[#52625D]">
+            Have subjects from multiple semesters? Tag them by semester and pick your current
+            semester so only active coursework shows here.
+          </p>
+          <div className="flex shrink-0 items-center gap-2">
+            <button
+              type="button"
+              onClick={onOpenOrganizer}
+              className="bg-[#0F6B54] px-3 py-1.5 text-xs font-medium text-white hover:bg-[#0B5240]"
+            >
+              Set current semester
+            </button>
+            <button
+              type="button"
+              onClick={() => setBannerDismissed(true)}
+              aria-label="Dismiss semester prompt"
+              className="border border-[#D9E0DB] p-1 text-[#52625D] hover:text-[#14211D]"
+            >
+              <X className="h-3.5 w-3.5" />
+            </button>
+          </div>
+        </div>
+      ) : null}
+
+      {/* Single memorable focal spotlight */}
+      <section className="mt-5 border border-[#0F6B54]/30 border-l-4 border-l-[#0F6B54] bg-white px-5 py-5">
+        {spotlight ? (
+          <div className="flex flex-col justify-between gap-4 sm:flex-row sm:items-center">
+            <div className="min-w-0">
+              <div className="flex items-center gap-2 text-xs font-medium text-[#0F6B54]">
+                <span>Next deadline</span>
+                <span className="text-[#52625D]">in {spotlight.course_name}</span>
+              </div>
+              <h2 className="mt-1 font-display text-2xl font-medium text-[#14211D]">
+                {spotlight.title}
+              </h2>
+              <p className="mt-1 text-sm text-[#52625D]">
+                Due {formatLocalDeadline(spotlight.due_at, spotlight.has_due_time)}
+              </p>
+            </div>
+            <div className="flex shrink-0 flex-col items-start gap-2 sm:items-end">
+              <div
+                className={`tabular-nums text-2xl font-semibold ${
+                  spotlight.derived_status === "missing"
+                    ? "text-[#B91C1C]"
+                    : "text-[#0F6B54]"
+                }`}
+              >
+                {formatCountdown(spotlight.due_at, nowMs)}
+              </div>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => setSelectedAssignment(spotlight)}
+                  className="border border-[#D9E0DB] bg-[#F7F8F5] px-3 py-1.5 text-xs font-medium text-[#14211D] hover:border-[#0F6B54]"
+                >
+                  View details
+                </button>
+                {spotlight.alternate_link ? (
+                  <a
+                    href={spotlight.alternate_link}
+                    target="_blank"
+                    rel="noreferrer"
+                    className="inline-flex items-center gap-1.5 bg-[#0F6B54] px-3 py-1.5 text-xs font-medium text-white hover:bg-[#0B5240]"
+                  >
+                    <span>Open in Classroom</span>
+                    <ExternalLink className="h-3.5 w-3.5" />
+                  </a>
+                ) : null}
+              </div>
+            </div>
+          </div>
+        ) : (
+          <div className="flex items-center gap-3 py-1">
+            <CheckCircle2 className="h-5 w-5 text-[#0F6B54]" />
+            <div>
+              <p className="text-sm font-semibold text-[#14211D]">
+                No pending deadlines with due dates
+              </p>
+              <p className="text-xs text-[#52625D]">
+                New assignments from your connected courses will appear here automatically.
+              </p>
+            </div>
+          </div>
+        )}
+      </section>
+
+      {/* Filter toolbar */}
+      <div className="mt-5 flex flex-col gap-3 border-b border-[#D9E0DB] pb-4 sm:flex-row sm:items-center sm:justify-between">
+        <div className="flex flex-wrap gap-1.5">
+          {(
+            [
+              ["all", "All"],
+              ["active", "Pending"],
+              ["missing", "Overdue"],
+              ["upcoming", "Upcoming"],
+              ["turned_in", "Turned in"],
+            ] as Array<[StatusFilter, string]>
+          ).map(([value, label]) => (
+            <button
+              key={value}
+              type="button"
+              onClick={() => setStatusFilter(value)}
+              className={`border px-3 py-1.5 text-xs font-medium transition-colors ${
+                statusFilter === value
+                  ? "border-[#0F6B54] bg-[#E6F2EE] text-[#0F6B54]"
+                  : "border-[#D9E0DB] bg-white text-[#52625D] hover:text-[#14211D]"
+              }`}
+            >
+              {label}
+            </button>
+          ))}
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2">
+          <select
+            aria-label="Filter by course"
+            value={selectedCourseId ?? ""}
+            onChange={(e) =>
+              onSelectCourse(e.target.value ? Number(e.target.value) : null)
+            }
+            className="border border-[#D9E0DB] bg-white px-2.5 py-1.5 text-xs text-[#14211D]"
+          >
+            <option value="">All courses</option>
+            {courses.map((c) => (
+              <option key={c.id} value={c.id}>
+                {c.name}
+              </option>
+            ))}
+          </select>
+
+          <div className="relative">
+            <Search className="pointer-events-none absolute top-2 left-2.5 h-3.5 w-3.5 text-[#52625D]" />
+            <input
+              type="search"
+              value={search}
+              onChange={(e) => setSearch(e.target.value)}
+              placeholder="Search assignments"
+              className="w-48 border border-[#D9E0DB] bg-white py-1.5 pr-3 pl-8 text-xs text-[#14211D] placeholder:text-[#52625D]"
+            />
+          </div>
+        </div>
+      </div>
+
+      {loading ? (
+        <div className="mt-8 border border-[#D9E0DB] bg-white p-8 text-center text-sm text-[#52625D]">
+          Loading assignments from Classroom…
+        </div>
+      ) : visibleList.length === 0 ? (
+        <div className="mt-8 border border-[#D9E0DB] bg-white p-8 text-center">
+          <p className="text-sm font-medium text-[#14211D]">
+            No assignments match the current filters
+          </p>
+          <p className="mt-1 text-xs text-[#52625D]">
+            Clear your search or switch to All courses to inspect everything synced.
+          </p>
+        </div>
+      ) : (
+        <>
+          {renderGroup("Overdue and missing", groups.missing)}
+          {renderGroup("Due within 24 hours", groups.dueSoon)}
+          {renderGroup("Upcoming", groups.upcoming)}
+          {renderGroup("No due date", groups.noDue)}
+
+          {groups.completed.length > 0 ? (
+            <section className="mt-6">
+              {statusFilter === "turned_in" ? (
+                renderGroup("Turned in and graded", groups.completed)
+              ) : (
+                <>
+                  <button
+                    type="button"
+                    onClick={() => setShowCompleted((prev) => !prev)}
+                    className="flex w-full items-center justify-between border border-[#D9E0DB] bg-[#EEF1EC] px-4 py-2.5 text-left text-xs font-semibold text-[#14211D]"
+                  >
+                    <span className="flex items-center gap-2">
+                      {showCompleted ? (
+                        <ChevronDown className="h-4 w-4" />
+                      ) : (
+                        <ChevronRight className="h-4 w-4" />
+                      )}
+                      <span>Turned in and graded</span>
+                    </span>
+                    <span className="tabular-nums text-[#52625D]">
+                      {groups.completed.length}
+                    </span>
+                  </button>
+                  {showCompleted ? (
+                    <div className="divide-y divide-[#D9E0DB] border border-t-0 border-[#D9E0DB] bg-white">
+                      {groups.completed.map((item) => (
+                        <button
+                          key={item.id}
+                          type="button"
+                          onClick={() => setSelectedAssignment(item)}
+                          className="flex w-full items-center justify-between gap-4 px-4 py-3 text-left hover:bg-[#F7F8F5]"
+                        >
+                          <div className="min-w-0">
+                            <p className="truncate text-xs text-[#52625D]">
+                              {item.course_name}
+                            </p>
+                            <p className="truncate text-sm font-medium text-[#14211D]">
+                              {item.title}
+                            </p>
+                          </div>
+                          <span
+                            className={`shrink-0 border px-2 py-0.5 text-xs font-medium ${statusColors(
+                              item.derived_status
+                            )}`}
+                          >
+                            {statusLabel(item)}
+                          </span>
+                        </button>
+                      ))}
+                    </div>
+                  ) : null}
+                </>
+              )}
+            </section>
+          ) : null}
+        </>
+      )}
+
+      {/* Right-side Assignment Detail Drawer */}
+      {selectedAssignment ? (
+        <div
+          className="fixed inset-0 z-40 flex justify-end bg-[#14211D]/30"
+          onClick={() => setSelectedAssignment(null)}
+        >
+          <aside
+            role="dialog"
+            aria-label={selectedAssignment.title}
+            onClick={(e) => e.stopPropagation()}
+            className="flex h-full w-full max-w-lg flex-col justify-between overflow-y-auto border-l border-[#D9E0DB] bg-white p-6 shadow-lg"
+          >
+            <div>
+              <div className="flex items-start justify-between gap-4 border-b border-[#D9E0DB] pb-4">
+                <div>
+                  <div className="flex items-center gap-2 text-xs font-medium text-[#52625D]">
+                    <span
+                      className="h-2 w-2 rounded-full"
+                      style={{
+                        backgroundColor: getCourseColor(
+                          selectedAssignment.course_color_index
+                        ),
+                      }}
+                    />
+                    <span>{selectedAssignment.course_name}</span>
+                  </div>
+                  <h2 className="mt-1.5 font-display text-2xl font-medium text-[#14211D]">
+                    {selectedAssignment.title}
+                  </h2>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setSelectedAssignment(null)}
+                  aria-label="Close details"
+                  className="border border-[#D9E0DB] p-1.5 text-[#52625D] hover:text-[#14211D]"
+                >
+                  <X className="h-4 w-4" />
+                </button>
+              </div>
+
+              <dl className="mt-4 grid grid-cols-2 gap-3 border border-[#D9E0DB] bg-[#F7F8F5] p-3.5 text-xs">
+                <div>
+                  <dt className="text-[#52625D]">Deadline</dt>
+                  <dd className="mt-0.5 font-medium text-[#14211D]">
+                    {formatLocalDeadline(
+                      selectedAssignment.due_at,
+                      selectedAssignment.has_due_time
+                    )}
+                  </dd>
+                </div>
+                <div>
+                  <dt className="text-[#52625D]">Time remaining</dt>
+                  <dd className="tabular-nums mt-0.5 font-semibold text-[#14211D]">
+                    {formatCountdown(selectedAssignment.due_at, nowMs)}
+                  </dd>
+                </div>
+                <div>
+                  <dt className="text-[#52625D]">Status</dt>
+                  <dd className="mt-0.5 font-medium text-[#14211D]">
+                    {statusLabel(selectedAssignment)}
+                  </dd>
+                </div>
+                <div>
+                  <dt className="text-[#52625D]">Points</dt>
+                  <dd className="tabular-nums mt-0.5 font-medium text-[#14211D]">
+                    {selectedAssignment.max_points !== null
+                      ? `${selectedAssignment.max_points} pts`
+                      : "Ungraded"}
+                  </dd>
+                </div>
+              </dl>
+
+              <div className="mt-5">
+                <h3 className="text-xs font-medium text-[#52625D]">Instructions</h3>
+                <p className="mt-1.5 whitespace-pre-wrap text-sm leading-relaxed text-[#14211D]">
+                  {selectedAssignment.description || "No description provided by the teacher."}
+                </p>
+              </div>
+
+              <AttachmentList attachments={selectedAssignment.attachments} />
+            </div>
+
+            <div className="mt-6 flex items-center justify-between border-t border-[#D9E0DB] pt-4">
+              <button
+                type="button"
+                onClick={() => setSelectedAssignment(null)}
+                className="border border-[#D9E0DB] px-4 py-2 text-xs font-medium text-[#14211D] hover:bg-[#F7F8F5]"
+              >
+                Close
+              </button>
+              {selectedAssignment.alternate_link ? (
+                <a
+                  href={selectedAssignment.alternate_link}
+                  target="_blank"
+                  rel="noreferrer"
+                  className="inline-flex items-center gap-2 bg-[#0F6B54] px-4 py-2 text-xs font-medium text-white hover:bg-[#0B5240]"
+                >
+                  <span>Open in Google Classroom</span>
+                  <ExternalLink className="h-3.5 w-3.5" />
+                </a>
+              ) : null}
+            </div>
+          </aside>
+        </div>
+      ) : null}
+    </div>
+  );
+}
