@@ -1,9 +1,11 @@
 from __future__ import annotations
 
+import asyncio
+import logging
 from datetime import date, datetime, timedelta
 from typing import Any, Literal
 
-from fastapi import APIRouter, Depends, HTTPException, Query, status
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
 from pydantic import BaseModel, Field
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -11,7 +13,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.api.deps import get_app_settings, get_current_user, get_db_session
 from app.api.preferences import resolve_semester_filter
 from app.config import Settings
-from app.database import ensure_utc, utcnow
+from app.database import async_session_factory, ensure_utc, utcnow
 from app.models import (
     AcademicHoliday,
     Assignment,
@@ -23,7 +25,12 @@ from app.models import (
     UserPreference,
 )
 from app.services.attendance_math import compute_attendance_metrics
+from app.services.gmail_sync_service import sync_user_gmail
 from app.services.holiday_extractor import extract_holidays_from_image
+from app.services.sync_service import sync_user_classroom
+
+logger = logging.getLogger(__name__)
+_WIDGET_SYNC_COOLDOWN: dict[int, datetime] = {}
 
 router = APIRouter(prefix="/api/v1/schedule", tags=["schedule"])
 
@@ -1130,12 +1137,33 @@ def _derive_widget_assignment_status(assignment: Assignment, now: datetime) -> s
     return "upcoming"
 
 
+async def _background_stale_widget_sync(
+    session_factory,
+    settings: Settings,
+    user_id: int,
+) -> None:
+    try:
+        async with session_factory() as session:
+            user = await session.get(User, user_id)
+            if user is None:
+                return
+            await sync_user_classroom(session, settings, user)
+            try:
+                await sync_user_gmail(session, settings, user)
+            except Exception:
+                logger.warning("Background widget Gmail sync skipped for user_id=%s", user_id)
+    except Exception:
+        logger.warning("Background widget Classroom sync failed for user_id=%s", user_id)
+
+
 @router.get("/widget-summary")
 async def get_widget_summary(
+    request: Request,
     date: str | None = Query(default=None, pattern=r"^\d{4}-\d{2}-\d{2}$"),
     semester: str | None = "current",
     user: User = Depends(get_current_user),
     session: AsyncSession = Depends(get_db_session),
+    settings: Settings = Depends(get_app_settings),
 ) -> dict[str, Any]:
     """Compact single-request payload powering Android home-screen widgets:
     Today's Classes + 1-Tap Attendance, Full Week Calendar, Next Deadlines, and 75% Attendance.
@@ -1405,6 +1433,22 @@ async def get_widget_summary(
     week_label = (
         f"{week_dates[0].strftime('%b %d')} – {week_dates[6].strftime('%b %d, %Y')}"
     )
+
+    # Trigger a non-blocking background Classroom/Gmail refresh if data is stale (>25 min)
+    # so 30-minute widget pings pull fresh assignments even if Render slept.
+    last_synced = ensure_utc(user.last_synced_at)
+    last_triggered = _WIDGET_SYNC_COOLDOWN.get(user.id)
+    is_stale = last_synced is None or (now_utc - last_synced) >= timedelta(minutes=25)
+    cooled_down = last_triggered is None or (now_utc - last_triggered) >= timedelta(minutes=25)
+    if (
+        is_stale
+        and cooled_down
+        and getattr(request.app.state, "run_post_login_sync", True)
+        and settings.app_env != "test"
+    ):
+        _WIDGET_SYNC_COOLDOWN[user.id] = now_utc
+        factory = getattr(request.app.state, "session_factory", None) or async_session_factory
+        asyncio.create_task(_background_stale_widget_sync(factory, settings, user.id))
 
     return {
         "generated_at": now_utc.isoformat(),

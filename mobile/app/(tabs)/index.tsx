@@ -1,3 +1,4 @@
+import * as Haptics from "expo-haptics";
 import { useLocalSearchParams } from "expo-router";
 import {
   AlertTriangle,
@@ -11,9 +12,11 @@ import {
   Sun,
   X,
 } from "lucide-react-native";
-import React, { useEffect, useMemo, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   Alert,
+  Animated,
+  Easing,
   Modal,
   Pressable,
   RefreshControl,
@@ -23,6 +26,7 @@ import {
   TextInput,
   View,
 } from "react-native";
+import { Gesture, GestureDetector } from "react-native-gesture-handler";
 import { SafeAreaView } from "react-native-safe-area-context";
 import { api } from "../../src/api/client";
 import type {
@@ -82,6 +86,11 @@ export default function CalendarScreen() {
   const [cursorIso, setCursorIso] = useState(todayIso);
   const [selectedDate, setSelectedDate] = useState(todayIso);
   const [rangeData, setRangeData] = useState<ScheduleRangeResponse | null>(null);
+
+  // GPU-accelerated slide + fade animation values for week/month transitions & swipes
+  const slideX = useRef(new Animated.Value(0)).current;
+  const fadeAnim = useRef(new Animated.Value(1)).current;
+  const isAnimatingRef = useRef(false);
 
   // Quick-add modal
   const [showAdd, setShowAdd] = useState(false);
@@ -219,18 +228,130 @@ export default function CalendarScreen() {
   const selectedClasses = classesForDate(selectedDate);
   const selectedDeadlines = deadlinesByDate[selectedDate] ?? [];
 
-  const handleStep = (dir: -1 | 1) => {
-    if (mode === "week") {
-      const next = addDays(cursorIso, dir * 7);
-      setCursorIso(next);
-      setSelectedDate(next);
-    } else {
-      const d = parseLocalIso(cursorIso);
-      d.setMonth(d.getMonth() + dir);
-      const next = toLocalIso(d);
-      setCursorIso(next);
-    }
-  };
+  const animateCalendarChange = useCallback(
+    (direction: -1 | 1, applyChange: () => void) => {
+      if (isAnimatingRef.current) return;
+      isAnimatingRef.current = true;
+      void Haptics.selectionAsync();
+
+      const exitX = direction === 1 ? -44 : 44;
+      const enterX = direction === 1 ? 44 : -44;
+
+      Animated.parallel([
+        Animated.timing(slideX, {
+          toValue: exitX,
+          duration: 115,
+          easing: Easing.out(Easing.quad),
+          useNativeDriver: true,
+        }),
+        Animated.timing(fadeAnim, {
+          toValue: 0.2,
+          duration: 115,
+          useNativeDriver: true,
+        }),
+      ]).start(() => {
+        applyChange();
+        slideX.setValue(enterX);
+        Animated.parallel([
+          Animated.spring(slideX, {
+            toValue: 0,
+            tension: 110,
+            friction: 14,
+            useNativeDriver: true,
+          }),
+          Animated.timing(fadeAnim, {
+            toValue: 1,
+            duration: 180,
+            easing: Easing.out(Easing.quad),
+            useNativeDriver: true,
+          }),
+        ]).start(() => {
+          isAnimatingRef.current = false;
+        });
+      });
+    },
+    [slideX, fadeAnim]
+  );
+
+  const handleModeChange = useCallback(
+    (nextMode: CalendarMode) => {
+      if (nextMode === mode) return;
+      void Haptics.selectionAsync();
+      Animated.timing(fadeAnim, {
+        toValue: 0.25,
+        duration: 95,
+        useNativeDriver: true,
+      }).start(() => {
+        setMode(nextMode);
+        Animated.timing(fadeAnim, {
+          toValue: 1,
+          duration: 170,
+          easing: Easing.out(Easing.quad),
+          useNativeDriver: true,
+        }).start();
+      });
+    },
+    [mode, fadeAnim]
+  );
+
+  const handleStep = useCallback(
+    (dir: -1 | 1) => {
+      animateCalendarChange(dir, () => {
+        if (mode === "week") {
+          setCursorIso((prev) => {
+            const next = addDays(prev, dir * 7);
+            setSelectedDate(next);
+            return next;
+          });
+        } else {
+          setCursorIso((prev) => {
+            const d = parseLocalIso(prev);
+            d.setMonth(d.getMonth() + dir);
+            return toLocalIso(d);
+          });
+        }
+      });
+    },
+    [mode, animateCalendarChange]
+  );
+
+  const handleJumpToday = useCallback(() => {
+    if (cursorIso === todayIso && selectedDate === todayIso) return;
+    const dir: -1 | 1 = cursorIso < todayIso ? 1 : -1;
+    animateCalendarChange(dir, () => {
+      setCursorIso(todayIso);
+      setSelectedDate(todayIso);
+    });
+  }, [cursorIso, selectedDate, todayIso, animateCalendarChange]);
+
+  const calendarSwipeGesture = useMemo(
+    () =>
+      Gesture.Pan()
+        .runOnJS(true)
+        .activeOffsetX([-18, 18])
+        .failOffsetY([-12, 12])
+        .onUpdate((e) => {
+          if (isAnimatingRef.current) return;
+          const clamped = Math.max(-68, Math.min(68, e.translationX * 0.55));
+          slideX.setValue(clamped);
+        })
+        .onEnd((e) => {
+          if (isAnimatingRef.current) return;
+          if (e.translationX < -42 || e.velocityX < -450) {
+            handleStep(1);
+          } else if (e.translationX > 42 || e.velocityX > 450) {
+            handleStep(-1);
+          } else {
+            Animated.spring(slideX, {
+              toValue: 0,
+              tension: 120,
+              friction: 14,
+              useNativeDriver: true,
+            }).start();
+          }
+        }),
+    [handleStep, slideX]
+  );
 
   const handleAttendanceTap = async (
     session: ScheduleSession,
@@ -304,7 +425,7 @@ export default function CalendarScreen() {
           <View style={styles.modeSwitch}>
             <Pressable
               style={[styles.modePill, mode === "week" && styles.modePillActive]}
-              onPress={() => setMode("week")}
+              onPress={() => handleModeChange("week")}
             >
               <Text style={[styles.modeText, mode === "week" && styles.modeTextActive]}>
                 Week
@@ -312,7 +433,7 @@ export default function CalendarScreen() {
             </Pressable>
             <Pressable
               style={[styles.modePill, mode === "month" && styles.modePillActive]}
-              onPress={() => setMode("month")}
+              onPress={() => handleModeChange("month")}
             >
               <Text style={[styles.modeText, mode === "month" && styles.modeTextActive]}>
                 Month
@@ -346,13 +467,7 @@ export default function CalendarScreen() {
           <Pressable style={styles.navBtn} onPress={() => handleStep(-1)}>
             <ChevronLeft size={18} color={Colors.inkPrimary} />
           </Pressable>
-          <Pressable
-            style={styles.todayChip}
-            onPress={() => {
-              setCursorIso(todayIso);
-              setSelectedDate(todayIso);
-            }}
-          >
+          <Pressable style={styles.todayChip} onPress={handleJumpToday}>
             <Text style={styles.todayChipText}>Jump to Today</Text>
           </Pressable>
           <Pressable style={styles.navBtn} onPress={() => handleStep(1)}>
@@ -371,7 +486,7 @@ export default function CalendarScreen() {
           </View>
         ) : null}
 
-        {/* Weekday Headers */}
+        {/* Weekday Headers + Swipeable Animated Calendar Grid */}
         <View style={styles.weekHeaderRow}>
           {WEEKDAY_HEADERS.map((label) => (
             <Text key={label} style={styles.weekHeaderCell}>
@@ -380,121 +495,129 @@ export default function CalendarScreen() {
           ))}
         </View>
 
-        {/* Calendar Grid */}
-        {mode === "week" ? (
-          <View style={styles.weekStrip}>
-            {visibleDays.map((iso) => {
-              const dayClasses = classesForDate(iso);
-              const dayDeadlines = (deadlinesByDate[iso] ?? []).filter(
-                (a) => a.derived_status !== "turned_in" && a.derived_status !== "graded"
-              );
-              const hol = holidayMap[iso];
-              const isSelected = iso === selectedDate;
-              const isToday = iso === todayIso;
-              const dayNum = parseLocalIso(iso).getDate();
-              return (
-                <Pressable
-                  key={iso}
-                  style={[
-                    styles.weekCol,
-                    isToday && styles.weekColToday,
-                    isSelected && styles.weekColSelected,
-                  ]}
-                  onPress={() => setSelectedDate(iso)}
-                >
-                  <Text
-                    style={[
-                      styles.weekDayNum,
-                      isToday && styles.weekDayNumToday,
-                    ]}
-                  >
-                    {dayNum}
-                  </Text>
-                  {hol ? (
-                    <View style={styles.weekHolidayPill}>
-                      <Text numberOfLines={1} style={styles.weekHolidayText}>
-                        Hol
-                      </Text>
-                    </View>
-                  ) : null}
-                  {dayDeadlines.slice(0, 2).map((dl) => (
-                    <View
-                      key={dl.id}
+        <GestureDetector gesture={calendarSwipeGesture}>
+          <Animated.View
+            style={{
+              opacity: fadeAnim,
+              transform: [{ translateX: slideX }],
+            }}
+          >
+            {mode === "week" ? (
+              <View style={styles.weekStrip}>
+                {visibleDays.map((iso) => {
+                  const dayClasses = classesForDate(iso);
+                  const dayDeadlines = (deadlinesByDate[iso] ?? []).filter(
+                    (a) => a.derived_status !== "turned_in" && a.derived_status !== "graded"
+                  );
+                  const hol = holidayMap[iso];
+                  const isSelected = iso === selectedDate;
+                  const isToday = iso === todayIso;
+                  const dayNum = parseLocalIso(iso).getDate();
+                  return (
+                    <Pressable
+                      key={iso}
                       style={[
-                        styles.weekDeadlinePill,
-                        dl.derived_status === "missing" && styles.weekDeadlineUrgent,
+                        styles.weekCol,
+                        isToday && styles.weekColToday,
+                        isSelected && styles.weekColSelected,
                       ]}
+                      onPress={() => setSelectedDate(iso)}
                     >
-                      <Text numberOfLines={1} style={styles.weekDeadlineText}>
-                        {dl.title}
+                      <Text
+                        style={[
+                          styles.weekDayNum,
+                          isToday && styles.weekDayNumToday,
+                        ]}
+                      >
+                        {dayNum}
                       </Text>
-                    </View>
-                  ))}
-                  {dayClasses.slice(0, 3).map((cls) => (
-                    <View
-                      key={cls.session_key}
+                      {hol ? (
+                        <View style={styles.weekHolidayPill}>
+                          <Text numberOfLines={1} style={styles.weekHolidayText}>
+                            Hol
+                          </Text>
+                        </View>
+                      ) : null}
+                      {dayDeadlines.slice(0, 2).map((dl) => (
+                        <View
+                          key={dl.id}
+                          style={[
+                            styles.weekDeadlinePill,
+                            dl.derived_status === "missing" && styles.weekDeadlineUrgent,
+                          ]}
+                        >
+                          <Text numberOfLines={1} style={styles.weekDeadlineText}>
+                            {dl.title}
+                          </Text>
+                        </View>
+                      ))}
+                      {dayClasses.slice(0, 3).map((cls) => (
+                        <View
+                          key={cls.session_key}
+                          style={[
+                            styles.weekClassPill,
+                            { borderLeftColor: getCourseColor(cls.course_color_index) },
+                          ]}
+                        >
+                          <Text numberOfLines={1} style={styles.weekClassText}>
+                            {formatCompactClock(cls.start_time)}{" "}
+                            {abbreviateCourse(cls.course_name, 5)}
+                          </Text>
+                        </View>
+                      ))}
+                    </Pressable>
+                  );
+                })}
+              </View>
+            ) : (
+              <View style={styles.monthGrid}>
+                {visibleDays.map((iso) => {
+                  const d = parseLocalIso(iso);
+                  const cursorMonth = parseLocalIso(cursorIso).getMonth();
+                  const inMonth = d.getMonth() === cursorMonth;
+                  const dayClasses = classesForDate(iso);
+                  const dayDeadlines = (deadlinesByDate[iso] ?? []).filter(
+                    (a) => a.derived_status !== "turned_in" && a.derived_status !== "graded"
+                  );
+                  const hol = holidayMap[iso];
+                  const isSelected = iso === selectedDate;
+                  const isToday = iso === todayIso;
+                  return (
+                    <Pressable
+                      key={iso}
                       style={[
-                        styles.weekClassPill,
-                        { borderLeftColor: getCourseColor(cls.course_color_index) },
+                        styles.monthCell,
+                        !inMonth && styles.monthCellDim,
+                        isToday && styles.monthCellToday,
+                        isSelected && styles.monthCellSelected,
                       ]}
+                      onPress={() => setSelectedDate(iso)}
                     >
-                      <Text numberOfLines={1} style={styles.weekClassText}>
-                        {formatCompactClock(cls.start_time)}{" "}
-                        {abbreviateCourse(cls.course_name, 5)}
+                      <Text
+                        style={[
+                          styles.monthDayNum,
+                          isToday && styles.weekDayNumToday,
+                          !inMonth && styles.monthDayNumDim,
+                        ]}
+                      >
+                        {d.getDate()}
                       </Text>
-                    </View>
-                  ))}
-                </Pressable>
-              );
-            })}
-          </View>
-        ) : (
-          <View style={styles.monthGrid}>
-            {visibleDays.map((iso) => {
-              const d = parseLocalIso(iso);
-              const cursorMonth = parseLocalIso(cursorIso).getMonth();
-              const inMonth = d.getMonth() === cursorMonth;
-              const dayClasses = classesForDate(iso);
-              const dayDeadlines = (deadlinesByDate[iso] ?? []).filter(
-                (a) => a.derived_status !== "turned_in" && a.derived_status !== "graded"
-              );
-              const hol = holidayMap[iso];
-              const isSelected = iso === selectedDate;
-              const isToday = iso === todayIso;
-              return (
-                <Pressable
-                  key={iso}
-                  style={[
-                    styles.monthCell,
-                    !inMonth && styles.monthCellDim,
-                    isToday && styles.monthCellToday,
-                    isSelected && styles.monthCellSelected,
-                  ]}
-                  onPress={() => setSelectedDate(iso)}
-                >
-                  <Text
-                    style={[
-                      styles.monthDayNum,
-                      isToday && styles.weekDayNumToday,
-                      !inMonth && styles.monthDayNumDim,
-                    ]}
-                  >
-                    {d.getDate()}
-                  </Text>
-                  <View style={styles.dotRow}>
-                    {hol ? <View style={[styles.dot, { backgroundColor: Colors.warn }]} /> : null}
-                    {dayDeadlines.length > 0 ? (
-                      <View style={[styles.dot, { backgroundColor: Colors.danger }]} />
-                    ) : null}
-                    {dayClasses.length > 0 ? (
-                      <View style={[styles.dot, { backgroundColor: Colors.accent }]} />
-                    ) : null}
-                  </View>
-                </Pressable>
-              );
-            })}
-          </View>
-        )}
+                      <View style={styles.dotRow}>
+                        {hol ? <View style={[styles.dot, { backgroundColor: Colors.warn }]} /> : null}
+                        {dayDeadlines.length > 0 ? (
+                          <View style={[styles.dot, { backgroundColor: Colors.danger }]} />
+                        ) : null}
+                        {dayClasses.length > 0 ? (
+                          <View style={[styles.dot, { backgroundColor: Colors.accent }]} />
+                        ) : null}
+                      </View>
+                    </Pressable>
+                  );
+                })}
+              </View>
+            )}
+          </Animated.View>
+        </GestureDetector>
 
         {/* Selected Day Inspector */}
         <View style={styles.inspectorCard}>

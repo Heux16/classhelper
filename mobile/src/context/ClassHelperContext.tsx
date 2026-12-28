@@ -297,6 +297,17 @@ export function ClassHelperProvider({ children }: { children: React.ReactNode })
     return () => sub.remove();
   }, [hasToken, refreshAll]);
 
+  // Automatic 30-minute background refresh while app is open
+  useEffect(() => {
+    if (!hasToken) return;
+    const intervalId = setInterval(() => {
+      if (isOnlineRef.current) {
+        void refreshAll({ silent: true });
+      }
+    }, 30 * 60 * 1000);
+    return () => clearInterval(intervalId);
+  }, [hasToken, refreshAll]);
+
   const completeMobileLogin = useCallback(
     async (token: string) => {
       await setStoredSessionToken(token);

@@ -1,5 +1,10 @@
 import React from "react";
-import { FlexWidget, TextWidget, type HexColor } from "react-native-android-widget";
+import {
+  FlexWidget,
+  ListWidget,
+  TextWidget,
+  type HexColor,
+} from "react-native-android-widget";
 import type { WidgetSummaryResponse, WidgetWeekDay } from "../api/types";
 import { COURSE_SWATCHES } from "../theme/tokens";
 import { abbreviateCourse, formatCompactClock } from "../utils/time";
@@ -9,186 +14,195 @@ function courseHex(index: number | null | undefined): HexColor {
   return COURSE_SWATCHES[idx] as HexColor;
 }
 
-function DayColumn({ day }: { day: WidgetWeekDay }) {
+function DayRow({ day }: { day: WidgetWeekDay }) {
   const isToday = day.is_today;
-  const visibleClasses = day.classes.slice(0, 3);
-  const visibleDeadlines = day.deadlines.filter((d) => !d.is_done).slice(0, 2);
+  const pendingDeadlines = day.deadlines.filter((d) => !d.is_done);
+  const shownDeadlines = pendingDeadlines.slice(0, 1);
+  const maxClasses = day.holiday ? 1 : shownDeadlines.length > 0 ? 2 : 3;
+  const shownClasses = day.classes.slice(0, maxClasses);
   const overflowCount =
-    Math.max(0, day.classes.length - visibleClasses.length) +
-    Math.max(0, day.deadlines.filter((d) => !d.is_done).length - visibleDeadlines.length);
+    Math.max(0, day.classes.length - shownClasses.length) +
+    Math.max(0, pendingDeadlines.length - shownDeadlines.length);
 
   return (
     <FlexWidget
       style={{
-        flex: 1,
-        height: "match_parent",
-        flexDirection: "column",
-        backgroundColor: isToday ? "#E6F2EE" : "#FFFFFF",
-        borderRadius: 8,
-        borderWidth: 1,
-        borderColor: isToday ? "#0F6B54" : "#D9E0DB",
-        padding: 4,
-        marginHorizontal: 2,
+        width: "match_parent",
+        paddingBottom: 4,
       }}
-      clickAction="OPEN_URI"
-      clickActionData={{ uri: `classhelper:///?date=${day.date}` }}
     >
-      {/* Day header */}
       <FlexWidget
         style={{
           width: "match_parent",
           flexDirection: "row",
-          justifyContent: "space-between",
           alignItems: "center",
-          marginBottom: 4,
+          backgroundColor: isToday ? "#E6F2EE" : "#FFFFFF",
+          borderRadius: 10,
+          borderWidth: 1,
+          borderColor: isToday ? "#0F6B54" : "#D9E0DB",
+          paddingHorizontal: 6,
+          paddingVertical: 5,
         }}
+        clickAction="OPEN_URI"
+        clickActionData={{ uri: `classhelper:///?date=${day.date}` }}
       >
-        <TextWidget
-          text={day.day_short}
-          style={{
-            fontSize: 9,
-            fontWeight: "600",
-            color: isToday ? "#0F6B54" : "#52625D",
-          }}
-        />
-        <TextWidget
-          text={String(day.day_number)}
-          style={{
-            fontSize: 10,
-            fontWeight: "700",
-            color: isToday ? "#FFFFFF" : "#14211D",
-            backgroundColor: isToday ? "#0F6B54" : "#EEF1EC",
-            paddingHorizontal: 4,
-            paddingVertical: 1,
-            borderRadius: 6,
-          }}
-        />
-      </FlexWidget>
-
-      {/* Crunch badge */}
-      {day.crunch_day ? (
-        <TextWidget
-          text="Crunch"
-          style={{
-            fontSize: 8,
-            fontWeight: "700",
-            color: "#B45309",
-            backgroundColor: "#FFFBEB",
-            paddingHorizontal: 3,
-            paddingVertical: 1,
-            borderRadius: 4,
-            marginBottom: 3,
-          }}
-        />
-      ) : null}
-
-      {/* Holiday pill */}
-      {day.holiday ? (
+        {/* Horizontal Day + Date badge on left */}
         <FlexWidget
           style={{
-            width: "match_parent",
-            backgroundColor: "#FFFBEB",
-            borderRadius: 4,
-            borderWidth: 1,
-            borderColor: "#F59E0B",
-            paddingHorizontal: 3,
-            paddingVertical: 2,
-            marginBottom: 3,
+            width: 54,
+            flexDirection: "row",
+            alignItems: "center",
+            justifyContent: "center",
+            backgroundColor: isToday ? "#0F6B54" : "#EEF1EC",
+            borderRadius: 7,
+            paddingVertical: 4,
+            paddingHorizontal: 4,
+            marginRight: 6,
           }}
         >
           <TextWidget
-            text={abbreviateCourse(day.holiday.name, 9)}
-            maxLines={1}
-            truncate="END"
+            text={`${day.day_short} ${day.day_number}`}
             style={{
-              fontSize: 8,
+              fontSize: 10,
               fontWeight: "700",
-              color: "#B45309",
+              color: isToday ? "#FFFFFF" : "#14211D",
             }}
           />
         </FlexWidget>
-      ) : null}
 
-      {/* Deadlines / Exams */}
-      {visibleDeadlines.map((dl) => {
-        const urgent = dl.derived_status === "missing";
-        return (
-          <FlexWidget
-            key={`dl-${dl.id}`}
-            style={{
-              width: "match_parent",
-              backgroundColor: urgent ? "#FEF2F2" : "#FFFBEB",
-              borderRadius: 4,
-              borderLeftWidth: 2,
-              borderLeftColor: urgent ? "#B91C1C" : "#B45309",
-              paddingHorizontal: 3,
-              paddingVertical: 2,
-              marginBottom: 2,
-            }}
-          >
+        {/* Horizontal pills for holiday, deadlines, and classes */}
+        <FlexWidget
+          style={{
+            flex: 1,
+            flexDirection: "row",
+            alignItems: "center",
+          }}
+        >
+          {day.crunch_day ? (
             <TextWidget
-              text={dl.title}
-              maxLines={1}
-              truncate="END"
+              text="!"
               style={{
-                fontSize: 8,
+                fontSize: 9,
                 fontWeight: "700",
-                color: urgent ? "#B91C1C" : "#92400E",
+                color: "#FFFFFF",
+                backgroundColor: "#B45309",
+                paddingHorizontal: 4,
+                paddingVertical: 2,
+                borderRadius: 4,
+                marginRight: 4,
               }}
             />
-          </FlexWidget>
-        );
-      })}
+          ) : null}
 
-      {/* Scheduled Classes */}
-      {visibleClasses.map((cls) => (
-        <FlexWidget
-          key={cls.session_key}
-          style={{
-            width: "match_parent",
-            backgroundColor: "#F7F8F5",
-            borderRadius: 4,
-            borderLeftWidth: 2,
-            borderLeftColor: courseHex(cls.course_color_index),
-            paddingHorizontal: 3,
-            paddingVertical: 2,
-            marginBottom: 2,
-          }}
-        >
-          <TextWidget
-            text={`${formatCompactClock(cls.start_time)} ${abbreviateCourse(cls.course_name, 7)}`}
-            maxLines={1}
-            truncate="END"
-            style={{
-              fontSize: 8,
-              fontWeight: "500",
-              color: "#14211D",
-            }}
-          />
+          {day.holiday ? (
+            <FlexWidget
+              style={{
+                backgroundColor: "#FFFBEB",
+                borderRadius: 5,
+                borderWidth: 1,
+                borderColor: "#F59E0B",
+                paddingHorizontal: 5,
+                paddingVertical: 2,
+                marginRight: 4,
+              }}
+            >
+              <TextWidget
+                text={`☀ ${abbreviateCourse(day.holiday.name, 14)}`}
+                maxLines={1}
+                truncate="END"
+                style={{
+                  fontSize: 9,
+                  fontWeight: "700",
+                  color: "#B45309",
+                }}
+              />
+            </FlexWidget>
+          ) : null}
+
+          {shownDeadlines.map((dl) => {
+            const urgent = dl.derived_status === "missing";
+            return (
+              <FlexWidget
+                key={`dl-${dl.id}`}
+                style={{
+                  backgroundColor: urgent ? "#FEF2F2" : "#FFFBEB",
+                  borderRadius: 5,
+                  borderLeftWidth: 2,
+                  borderLeftColor: urgent ? "#B91C1C" : "#B45309",
+                  paddingHorizontal: 5,
+                  paddingVertical: 2,
+                  marginRight: 4,
+                }}
+              >
+                <TextWidget
+                  text={abbreviateCourse(dl.title, 13)}
+                  maxLines={1}
+                  truncate="END"
+                  style={{
+                    fontSize: 9,
+                    fontWeight: "700",
+                    color: urgent ? "#B91C1C" : "#92400E",
+                  }}
+                />
+              </FlexWidget>
+            );
+          })}
+
+          {shownClasses.map((cls) => (
+            <FlexWidget
+              key={cls.session_key}
+              style={{
+                backgroundColor: isToday ? "#FFFFFF" : "#F7F8F5",
+                borderRadius: 5,
+                borderLeftWidth: 2,
+                borderLeftColor: courseHex(cls.course_color_index),
+                paddingHorizontal: 5,
+                paddingVertical: 2,
+                marginRight: 4,
+              }}
+            >
+              <TextWidget
+                text={`${formatCompactClock(cls.start_time)} ${abbreviateCourse(
+                  cls.course_name,
+                  8
+                )}`}
+                maxLines={1}
+                truncate="END"
+                style={{
+                  fontSize: 9,
+                  fontWeight: "600",
+                  color: "#14211D",
+                }}
+              />
+            </FlexWidget>
+          ))}
+
+          {overflowCount > 0 ? (
+            <TextWidget
+              text={`+${overflowCount}`}
+              style={{
+                fontSize: 9,
+                fontWeight: "700",
+                color: "#52625D",
+                backgroundColor: "#EEF1EC",
+                paddingHorizontal: 5,
+                paddingVertical: 2,
+                borderRadius: 5,
+              }}
+            />
+          ) : null}
+
+          {!day.holiday && shownClasses.length === 0 && shownDeadlines.length === 0 ? (
+            <TextWidget
+              text="No classes scheduled"
+              style={{
+                fontSize: 9,
+                color: "#74847F",
+              }}
+            />
+          ) : null}
         </FlexWidget>
-      ))}
-
-      {overflowCount > 0 ? (
-        <TextWidget
-          text={`+${overflowCount} more`}
-          style={{
-            fontSize: 8,
-            color: "#52625D",
-            marginTop: 1,
-          }}
-        />
-      ) : null}
-
-      {!day.holiday && visibleClasses.length === 0 && visibleDeadlines.length === 0 ? (
-        <TextWidget
-          text="Free"
-          style={{
-            fontSize: 8,
-            color: "#74847F",
-            marginTop: 4,
-          }}
-        />
-      ) : null}
+      </FlexWidget>
     </FlexWidget>
   );
 }
@@ -282,17 +296,16 @@ export function WeekCalendarWidget({ data }: { data: WidgetSummaryResponse | nul
           />
         </FlexWidget>
       ) : (
-        <FlexWidget
+        <ListWidget
           style={{
-            flex: 1,
             width: "match_parent",
-            flexDirection: "row",
+            height: "match_parent",
           }}
         >
           {days.map((day) => (
-            <DayColumn key={day.date} day={day} />
+            <DayRow key={day.date} day={day} />
           ))}
-        </FlexWidget>
+        </ListWidget>
       )}
     </FlexWidget>
   );
