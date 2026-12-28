@@ -95,7 +95,7 @@ def set_session_cookie(response: Response, token: str, settings: Settings) -> No
         value=token,
         max_age=settings.session_ttl_hours * 3600,
         httponly=True,
-        samesite="lax",
+        samesite=settings.cookie_samesite,
         secure=settings.cookie_secure,
         path="/",
     )
@@ -105,7 +105,7 @@ def clear_session_cookie(response: Response, settings: Settings) -> None:
     response.delete_cookie(
         key=SESSION_COOKIE_NAME,
         httponly=True,
-        samesite="lax",
+        samesite=settings.cookie_samesite,
         secure=settings.cookie_secure,
         path="/",
     )
@@ -117,7 +117,7 @@ def set_oauth_state_cookie(response: Response, signed_state: str, settings: Sett
         value=signed_state,
         max_age=600,
         httponly=True,
-        samesite="lax",
+        samesite=settings.cookie_samesite,
         secure=settings.cookie_secure,
         path="/",
     )
@@ -127,7 +127,7 @@ def clear_oauth_state_cookie(response: Response, settings: Settings) -> None:
     response.delete_cookie(
         key=OAUTH_STATE_COOKIE_NAME,
         httponly=True,
-        samesite="lax",
+        samesite=settings.cookie_samesite,
         secure=settings.cookie_secure,
         path="/",
     )

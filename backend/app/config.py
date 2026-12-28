@@ -4,6 +4,8 @@ import os
 import re
 from dataclasses import dataclass, field
 from pathlib import Path
+from typing import Literal
+from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
 from dotenv import dotenv_values
 
@@ -41,12 +43,37 @@ def _parse_int(value: str | None, default: int, minimum: int | None = None) -> i
     return parsed
 
 
-def _normalize_database_url(raw_url: str) -> str:
-    if raw_url.startswith("postgres://"):
-        return "postgresql+asyncpg://" + raw_url[len("postgres://") :]
-    if raw_url.startswith("postgresql://"):
-        return "postgresql+asyncpg://" + raw_url[len("postgresql://") :]
-    return raw_url
+def _normalize_database_url(raw_url: str) -> tuple[str, bool]:
+    """Normalize Postgres URLs for asyncpg and strip libpq-only query params like sslmode."""
+    url = raw_url.strip()
+    if url.startswith("postgres://"):
+        url = "postgresql+asyncpg://" + url[len("postgres://") :]
+    elif url.startswith("postgresql://"):
+        url = "postgresql+asyncpg://" + url[len("postgresql://") :]
+
+    if not url.startswith("postgresql+asyncpg://"):
+        return url, False
+
+    parts = urlsplit(url)
+    query_items = parse_qsl(parts.query, keep_blank_values=True)
+    ssl_required = "neon.tech" in (parts.hostname or "").lower()
+    cleaned_query: list[tuple[str, str]] = []
+    for key, val in query_items:
+        low_key = key.lower()
+        if low_key == "sslmode":
+            if val.lower() in {"require", "verify-ca", "verify-full", "prefer"}:
+                ssl_required = True
+            elif val.lower() == "disable":
+                ssl_required = False
+            continue
+        if low_key == "channel_binding":
+            continue
+        cleaned_query.append((key, val))
+
+    normalized = urlunsplit(
+        (parts.scheme, parts.netloc, parts.path, urlencode(cleaned_query), parts.fragment)
+    )
+    return normalized, ssl_required
 
 
 @dataclass(frozen=True)
@@ -76,6 +103,8 @@ class Settings:
     gemini_timeout_seconds: int = 30
     gemini_adapter: str = "mock"
     poll_interval_gmail_min: int = 10
+    database_ssl: bool = False
+    cookie_samesite: Literal["lax", "none", "strict"] = "lax"
 
     @property
     def is_sqlite(self) -> bool:
@@ -107,19 +136,30 @@ def load_settings(env_path: Path | None = None) -> Settings:
     raw_hosts = get_val("TRUSTED_HOSTS", "localhost,127.0.0.1")
     trusted_hosts = [h.strip() for h in raw_hosts.split(",") if h.strip()]
 
+    app_env = get_val("APP_ENV", "development").lower()
     explicit_db_url = get_val("CLASSHELPER_DATABASE_URL", "")
-    use_external_db = _parse_bool(get_val("USE_EXTERNAL_DATABASE", "false"), default=False)
+    default_use_external = "true" if app_env == "production" else "false"
+    use_external_db = _parse_bool(
+        get_val("USE_EXTERNAL_DATABASE", default_use_external),
+        default=(app_env == "production"),
+    )
     external_db_url = get_val("DATABASE_URL", "")
 
+    database_ssl = False
     if explicit_db_url:
-        database_url = _normalize_database_url(explicit_db_url)
+        database_url, database_ssl = _normalize_database_url(explicit_db_url)
     elif use_external_db and external_db_url:
-        database_url = _normalize_database_url(external_db_url)
+        database_url, database_ssl = _normalize_database_url(external_db_url)
     else:
         data_dir = BACKEND_DIR / "data"
         data_dir.mkdir(parents=True, exist_ok=True)
         db_file = (data_dir / "classhelper.db").resolve()
         database_url = f"sqlite+aiosqlite:///{db_file.as_posix()}"
+
+    raw_samesite = get_val("COOKIE_SAMESITE", "lax").lower()
+    cookie_samesite: Literal["lax", "none", "strict"] = (
+        raw_samesite if raw_samesite in {"lax", "none", "strict"} else "lax"  # type: ignore[assignment]
+    )
 
     google_adapter = get_val("GOOGLE_ADAPTER", "real").lower()
     if google_adapter not in {"real", "mock"}:
@@ -132,7 +172,7 @@ def load_settings(env_path: Path | None = None) -> Settings:
     allowed_suffix = get_val("ALLOWED_EMAIL_SUFFIX", ".edu.in").strip().lower()
 
     return Settings(
-        app_env=get_val("APP_ENV", "development").lower(),
+        app_env=app_env,
         app_base_url=app_base_url,
         api_base_url=api_base_url,
         cors_origins=cors_origins,
@@ -172,6 +212,8 @@ def load_settings(env_path: Path | None = None) -> Settings:
             default=10,
             minimum=1,
         ),
+        database_ssl=database_ssl,
+        cookie_samesite=cookie_samesite,
     )
 
 

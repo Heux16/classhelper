@@ -38,16 +38,23 @@ def create_engine_and_sessionmaker(
 ) -> tuple[AsyncEngine, async_sessionmaker[AsyncSession]]:
     cfg = settings or get_settings()
     connect_args: dict[str, object] = {}
+    engine_kwargs: dict[str, object] = {
+        "echo": False,
+        "future": True,
+        "pool_pre_ping": not cfg.is_sqlite,
+    }
     if cfg.is_sqlite:
         connect_args["check_same_thread"] = False
         connect_args["timeout"] = 15
+    else:
+        if cfg.database_ssl:
+            connect_args["ssl"] = True
+        engine_kwargs["pool_recycle"] = 300
 
     engine = create_async_engine(
         cfg.database_url,
-        echo=False,
-        future=True,
-        pool_pre_ping=not cfg.is_sqlite,
         connect_args=connect_args,
+        **engine_kwargs,
     )
 
     if cfg.is_sqlite:
@@ -87,7 +94,7 @@ def _ensure_semester_columns(sync_conn) -> None:  # type: ignore[no-untyped-def]
             )
         if "is_removed" not in course_cols:
             sync_conn.execute(
-                text("ALTER TABLE courses ADD COLUMN is_removed BOOLEAN NOT NULL DEFAULT 0")
+                text("ALTER TABLE courses ADD COLUMN is_removed BOOLEAN NOT NULL DEFAULT FALSE")
             )
             sync_conn.execute(
                 text("CREATE INDEX IF NOT EXISTS ix_courses_is_removed ON courses (is_removed)")
@@ -116,11 +123,13 @@ def _ensure_semester_columns(sync_conn) -> None:  # type: ignore[no-untyped-def]
             )
         if "manual_done" not in assign_cols:
             sync_conn.execute(
-                text("ALTER TABLE assignments ADD COLUMN manual_done BOOLEAN NOT NULL DEFAULT 0")
+                text("ALTER TABLE assignments ADD COLUMN manual_done BOOLEAN NOT NULL DEFAULT FALSE")
             )
         if "user_edited_due" not in assign_cols:
             sync_conn.execute(
-                text("ALTER TABLE assignments ADD COLUMN user_edited_due BOOLEAN NOT NULL DEFAULT 0")
+                text(
+                    "ALTER TABLE assignments ADD COLUMN user_edited_due BOOLEAN NOT NULL DEFAULT FALSE"
+                )
             )
 
     if "user_preferences" in table_names:
@@ -140,7 +149,7 @@ def _ensure_semester_columns(sync_conn) -> None:  # type: ignore[no-untyped-def]
         if "morning_brief_enabled" not in pref_cols:
             sync_conn.execute(
                 text(
-                    "ALTER TABLE user_preferences ADD COLUMN morning_brief_enabled BOOLEAN NOT NULL DEFAULT 1"
+                    "ALTER TABLE user_preferences ADD COLUMN morning_brief_enabled BOOLEAN NOT NULL DEFAULT TRUE"
                 )
             )
         if "morning_brief_time" not in pref_cols:
@@ -152,7 +161,7 @@ def _ensure_semester_columns(sync_conn) -> None:  # type: ignore[no-untyped-def]
         if "attendance_nudge_enabled" not in pref_cols:
             sync_conn.execute(
                 text(
-                    "ALTER TABLE user_preferences ADD COLUMN attendance_nudge_enabled BOOLEAN NOT NULL DEFAULT 1"
+                    "ALTER TABLE user_preferences ADD COLUMN attendance_nudge_enabled BOOLEAN NOT NULL DEFAULT TRUE"
                 )
             )
         if "attendance_nudge_time" not in pref_cols:

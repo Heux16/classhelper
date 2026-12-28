@@ -96,3 +96,25 @@ def test_real_env_vapid_keys_and_cipher_load_cleanly() -> None:
 
     cipher = TokenCipher(settings.oauth_token_encryption_keys)
     assert cipher.decrypt(cipher.encrypt("probe")) == "probe"
+
+
+def test_neon_database_url_normalization_strips_sslmode_and_channel_binding(
+    tmp_path: Path, monkeypatch
+) -> None:
+    env_file = tmp_path / ".env"
+    env_file.write_text(
+        "\n".join(
+            [
+                "APP_ENV=production",
+                "DATABASE_URL=postgresql://user:pass@ep-demo-pooler.aws.neon.tech/neondb?sslmode=require&channel_binding=require",
+            ]
+        ),
+        encoding="utf-8",
+    )
+    for var in ("APP_ENV", "USE_EXTERNAL_DATABASE", "DATABASE_URL", "CLASSHELPER_DATABASE_URL"):
+        monkeypatch.delenv(var, raising=False)
+
+    settings = load_settings(env_file)
+    assert settings.is_sqlite is False
+    assert settings.database_ssl is True
+    assert settings.database_url == "postgresql+asyncpg://user:pass@ep-demo-pooler.aws.neon.tech/neondb"
