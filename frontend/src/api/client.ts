@@ -393,7 +393,10 @@ export const api = {
       body: JSON.stringify({ endpoint: endpoint || null }),
     }),
   sendTestPush: () =>
-    request<{ delivered: number; failed: number }>("/api/v1/push/test", { method: "POST" }),
+    request<{ delivered: number; failed: number; detail?: string | null }>(
+      "/api/v1/push/test",
+      { method: "POST" }
+    ),
   getPreferences: () => request<UserPreferences>("/api/v1/preferences"),
   updatePreferences: (patch: Partial<UserPreferences>) =>
     request<UserPreferences>("/api/v1/preferences", {

@@ -41,12 +41,16 @@ async def send_push_to_user(
     settings: Settings,
     user_id: int,
     payload: dict[str, Any],
+    *,
+    errors_out: list[str] | None = None,
 ) -> tuple[int, int]:
     """Send a Web Push notification to all active browser subscriptions for a user.
 
     Returns (delivered_count, failed_count). Stale 404/410 subscriptions are purged.
     """
     if not is_push_configured(settings):
+        if errors_out is not None:
+            errors_out.append("VAPID keys are not configured on the server.")
         return 0, 0
 
     stmt = select(PushSubscription).where(PushSubscription.user_id == user_id)
@@ -58,6 +62,8 @@ async def send_push_to_user(
         vapid = Vapid02.from_string(settings.vapid_private_key)
     except Exception:
         logger.exception("Invalid VAPID_PRIVATE_KEY configuration; skipping Web Push")
+        if errors_out is not None:
+            errors_out.append("Invalid VAPID private key configuration on server.")
         return 0, len(subscriptions)
 
     payload_json = json.dumps(payload)
@@ -87,11 +93,24 @@ async def send_push_to_user(
             if status_code in {404, 410}:
                 stale_ids.append(sub.id)
                 logger.info("Removing expired push subscription id=%s (HTTP %s)", sub.id, status_code)
+                if errors_out is not None:
+                    errors_out.append(
+                        f"Push subscription expired (HTTP {status_code}). Re-enable alerts in Settings."
+                    )
             else:
                 logger.warning("Web Push failed for subscription id=%s: %s", sub.id, exc)
+                if errors_out is not None:
+                    body_preview = ""
+                    if exc.response is not None and getattr(exc.response, "text", None):
+                        body_preview = f": {exc.response.text.strip()[:140]}"
+                    errors_out.append(
+                        f"Push service rejected delivery (HTTP {status_code or 'error'}{body_preview})"
+                    )
             failed += 1
         except Exception as exc:
             logger.warning("Unexpected Web Push error for subscription id=%s: %s", sub.id, exc)
+            if errors_out is not None:
+                errors_out.append(f"Web Push delivery error: {exc}")
             failed += 1
 
     if stale_ids:

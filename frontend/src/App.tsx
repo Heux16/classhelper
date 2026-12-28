@@ -206,11 +206,26 @@ export default function App() {
             title: notif.title,
             body: notif.body,
           });
+          if (push.mode === "local") {
+            void push.showLocalNotification(
+              notif.title,
+              notif.body,
+              notif.target_url || "/",
+              `classhelper-notif-${notif.id}`
+            );
+          }
         }
       }
       void loadWorkspaceData();
     },
-    [currentSemester, loadWorkspaceData, pushToast, semesterScope]
+    [
+      currentSemester,
+      loadWorkspaceData,
+      push.mode,
+      push.showLocalNotification,
+      pushToast,
+      semesterScope,
+    ]
   );
 
   const handleStreamSyncCompleted = useCallback(

@@ -197,3 +197,56 @@ async def test_full_authenticated_api_flow(tmp_path: Path) -> None:
         assert (await client.get("/api/v1/auth/me")).status_code == 401
 
     await engine.dispose()
+
+
+async def test_push_test_endpoint_returns_error_detail_on_delivery_failure(
+    tmp_path: Path, monkeypatch
+) -> None:
+    from types import SimpleNamespace
+    from pywebpush import WebPushException
+
+    db_path = tmp_path / "push_diag.db"
+    settings = _test_settings(db_path)
+    engine, session_factory = create_engine_and_sessionmaker(settings)
+    await init_db(engine)
+
+    app = create_app(
+        settings=settings,
+        session_factory=session_factory,
+        classroom_client=MockClassroomClient(),
+        enable_background_loops=False,
+        run_post_login_sync=False,
+    )
+
+    monkeypatch.setattr("app.services.push_service.Vapid02.from_string", lambda _k: object())
+
+    def fail_push(*_args, **_kwargs) -> None:
+        resp = SimpleNamespace(status_code=403, text="Forbidden push endpoint")
+        raise WebPushException("Forbidden", response=resp)
+
+    monkeypatch.setattr("app.services.push_service._send_single_webpush", fail_push)
+
+    transport = httpx.ASGITransport(app=app)
+    async with httpx.AsyncClient(transport=transport, base_url="http://localhost:8000") as client:
+        login_res = await client.get("/api/v1/auth/google/login", follow_redirects=False)
+        cb_url = login_res.headers["location"].replace("http://localhost:8000", "")
+        await client.get(cb_url, follow_redirects=False)
+
+        sub_res = await client.post(
+            "/api/v1/push/subscribe",
+            json={
+                "endpoint": "https://fcm.googleapis.com/fcm/send/sample",
+                "keys": {"p256dh": "key-p256dh", "auth": "key-auth"},
+            },
+        )
+        assert sub_res.status_code == 200
+
+        test_res = await client.post("/api/v1/push/test")
+        assert test_res.status_code == 200
+        body = test_res.json()
+        assert body["delivered"] == 0
+        assert body["failed"] == 1
+        assert "HTTP 403" in body["detail"]
+        assert "Forbidden push endpoint" in body["detail"]
+
+    await engine.dispose()

@@ -115,22 +115,26 @@ export function SettingsView({
           <div className="flex flex-col justify-between gap-4 sm:flex-row sm:items-center">
             <div>
               <p className="text-sm font-medium text-[#14211D]">
-                {push.subscribedOnDevice
-                  ? "Alerts are active on this browser"
-                  : "Receive alerts even when this tab is in the background"}
+                {push.mode === "webpush"
+                  ? "Background push alerts are active on this browser"
+                  : push.mode === "local"
+                    ? "Desktop alerts active while ClassHelper is open"
+                    : "Receive alerts even when this tab is in the background"}
               </p>
               <p className="mt-0.5 text-xs text-[#52625D]">
                 {!push.supported
-                  ? "Your browser does not support Web Push notifications."
-                  : !push.configured
-                    ? "VAPID keys are missing on the backend."
-                    : push.permission === "denied"
-                      ? "Permission is blocked in browser site settings. Re-enable notifications for localhost and try again."
-                      : `Active devices registered for this account: ${push.serverSubscriptionCount}`}
+                  ? "Your browser does not support desktop or Web Push notifications."
+                  : push.permission === "denied"
+                    ? "Permission is blocked in browser site settings. Allow notifications for localhost and try again."
+                    : push.mode === "local"
+                      ? "Live alerts pop in this browser while ClassHelper stays open. Background push was unavailable or blocked by browser settings."
+                      : !push.configured
+                        ? "Desktop alerts work while the tab is open; background push requires server VAPID keys."
+                        : `Active background push devices registered for this account: ${push.serverSubscriptionCount}`}
               </p>
             </div>
             <div className="flex shrink-0 flex-wrap items-center gap-2">
-              {push.subscribedOnDevice ? (
+              {push.mode === "webpush" ? (
                 <button
                   type="button"
                   onClick={() => void push.disable()}
@@ -140,11 +144,32 @@ export function SettingsView({
                   <BellOff className="h-3.5 w-3.5" />
                   <span>Disable on this device</span>
                 </button>
+              ) : push.mode === "local" ? (
+                <>
+                  <button
+                    type="button"
+                    onClick={() => void push.enable()}
+                    disabled={push.busy}
+                    className="inline-flex items-center gap-1.5 bg-[#0F6B54] px-3.5 py-2 text-xs font-medium text-white hover:bg-[#0B5240] disabled:opacity-50"
+                  >
+                    <BellRing className="h-3.5 w-3.5" />
+                    <span>Retry background push</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => void push.disable()}
+                    disabled={push.busy}
+                    className="inline-flex items-center gap-1.5 border border-[#D9E0DB] bg-white px-3.5 py-2 text-xs font-medium text-[#14211D] hover:border-[#B91C1C] hover:text-[#B91C1C] disabled:opacity-50"
+                  >
+                    <BellOff className="h-3.5 w-3.5" />
+                    <span>Disable on this device</span>
+                  </button>
+                </>
               ) : (
                 <button
                   type="button"
                   onClick={() => void push.enable()}
-                  disabled={push.busy || !push.supported || !push.configured}
+                  disabled={push.busy || !push.supported}
                   className="inline-flex items-center gap-1.5 bg-[#0F6B54] px-3.5 py-2 text-xs font-medium text-white hover:bg-[#0B5240] disabled:opacity-50"
                 >
                   <BellRing className="h-3.5 w-3.5" />
@@ -155,7 +180,9 @@ export function SettingsView({
               <button
                 type="button"
                 onClick={() => void push.sendTest()}
-                disabled={push.busy || push.serverSubscriptionCount === 0}
+                disabled={
+                  push.busy || (push.mode === "off" && push.serverSubscriptionCount === 0)
+                }
                 className="inline-flex items-center gap-1.5 border border-[#D9E0DB] bg-[#F7F8F5] px-3.5 py-2 text-xs font-medium text-[#14211D] hover:border-[#0F6B54] disabled:opacity-50"
               >
                 <Send className="h-3.5 w-3.5" />

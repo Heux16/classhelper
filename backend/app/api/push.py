@@ -132,6 +132,7 @@ async def send_test_push(
             detail="VAPID keys are not configured on the server",
         )
 
+    errors: list[str] = []
     delivered, failed = await send_push_to_user(
         session,
         settings,
@@ -143,5 +144,10 @@ async def send_test_push(
             "tag": "classhelper-test",
             "kind": "test",
         },
+        errors_out=errors,
     )
-    return {"delivered": delivered, "failed": failed}
+    return {
+        "delivered": delivered,
+        "failed": failed,
+        "detail": errors[0] if errors else None,
+    }
