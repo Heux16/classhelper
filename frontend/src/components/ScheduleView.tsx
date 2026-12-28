@@ -120,7 +120,7 @@ function toMinutes(hhmm: string): number {
 }
 
 export function ScheduleView({
-  courses,
+  courses: rawCourses,
   semesterScope,
   currentSemester,
   initialSubTab = "today",
@@ -130,6 +130,10 @@ export function ScheduleView({
   onScheduleChanged,
   onToast,
 }: ScheduleViewProps) {
+  const courses = useMemo(
+    () => rawCourses.filter((c) => c.source !== "manual"),
+    [rawCourses]
+  );
   const [subTab, setSubTab] = useState<ScheduleSubTab>(initialSubTab);
   const [selectedDate, setSelectedDate] = useState<string>(() => getLocalIsoDate());
   const [daySchedule, setDaySchedule] = useState<DayScheduleResponse | null>(null);

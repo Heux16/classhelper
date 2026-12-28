@@ -770,3 +770,95 @@ async def test_gmail_subject_rescan_and_reclassify_endpoints(tmp_path: Path) -> 
         assert missing_res.status_code == 404
 
     await engine.dispose()
+
+
+async def test_manual_task_exam_viva_creation_reminders_and_delete(tmp_path: Path) -> None:
+    db_path = tmp_path / "manual_tasks.db"
+    settings = _make_settings(db_path)
+    engine, session_factory = create_engine_and_sessionmaker(settings)
+    await init_db(engine)
+
+    now = datetime.now(timezone.utc)
+    app = create_app(
+        settings=settings,
+        session_factory=session_factory,
+        classroom_client=MockClassroomClient(now=now),
+        enable_background_loops=False,
+        run_post_login_sync=False,
+    )
+
+    transport = httpx.ASGITransport(app=app)
+    async with httpx.AsyncClient(transport=transport, base_url="http://localhost:8000") as http:
+        login_res = await http.get("/api/v1/auth/google/login", follow_redirects=False)
+        cb_url = login_res.headers["location"].replace("http://localhost:8000", "")
+        await http.get(cb_url, follow_redirects=False)
+        await http.post("/api/v1/sync")
+
+        courses = (await http.get("/api/v1/courses?semester=all")).json()["items"]
+        course_id = courses[0]["id"]
+
+        # Create a manual Viva tied to a course, due in 5 hours
+        due_soon = (now + timedelta(hours=5)).isoformat()
+        viva_res = await http.post(
+            "/api/v1/assignments",
+            json={
+                "title": "DCCN Lab Viva",
+                "course_id": course_id,
+                "work_type": "VIVA",
+                "due_at": due_soon,
+                "has_due_time": True,
+                "description": "CC Lab, Units 1-4",
+            },
+        )
+        assert viva_res.status_code == 200
+        viva = viva_res.json()
+        assert viva["source"] == "manual"
+        assert viva["work_type"] == "VIVA"
+        assert viva["derived_status"] == "due_soon"
+
+        # Create a general Personal task (no course_id) -> auto-creates Personal & College bucket
+        personal_res = await http.post(
+            "/api/v1/assignments",
+            json={
+                "title": "Return Library Book",
+                "work_type": "PERSONAL",
+                "due_at": (now + timedelta(days=2)).isoformat(),
+            },
+        )
+        assert personal_res.status_code == 200
+        personal = personal_res.json()
+        assert personal["source"] == "manual"
+        assert personal["work_type"] == "PERSONAL"
+        assert personal["course_name"] == "Personal & College"
+
+        # Personal & College course must NOT clutter 75% attendance summary
+        att_summary = (await http.get("/api/v1/schedule/attendance/summary")).json()["items"]
+        assert all(item["course_name"] != "Personal & College" for item in att_summary)
+
+        # Reminder engine automatically picks up the manual Viva due in 5 hours!
+        async with session_factory() as session:
+            user = (await session.execute(select(User))).scalar_one()
+            rem_count = await check_reminders_for_user(
+                session, settings, user, now=now, dispatch_push=False
+            )
+            assert rem_count >= 1
+            notifs = (await session.execute(select(Notification))).scalars().all()
+            assert any("DCCN Lab Viva" in n.title for n in notifs)
+
+        # Cannot delete a Google Classroom assignment via DELETE /assignments/{id}
+        all_assigns = (await http.get("/api/v1/assignments")).json()["items"]
+        classroom_assign = next(a for a in all_assigns if a["source"] == "classroom")
+        forbid_del = await http.delete(f"/api/v1/assignments/{classroom_assign['id']}")
+        assert forbid_del.status_code == 400
+
+        # Can mark done and delete manual task
+        done_res = await http.patch(f"/api/v1/assignments/{viva['id']}", json={"is_done": True})
+        assert done_res.status_code == 200
+        assert done_res.json()["derived_status"] == "turned_in"
+
+        del_res = await http.delete(f"/api/v1/assignments/{viva['id']}")
+        assert del_res.status_code == 200
+        after = (await http.get("/api/v1/assignments")).json()["items"]
+        assert all(a["id"] != viva["id"] for a in after)
+
+    await engine.dispose()

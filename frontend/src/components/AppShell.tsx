@@ -1,5 +1,6 @@
 import {
   Bell,
+  Calendar,
   CalendarClock,
   CalendarDays,
   FolderOpen,
@@ -13,6 +14,7 @@ import type { AuthUser, Course } from "../api/client";
 import { formatRelativeTime, getCourseColor } from "../utils/time";
 
 export type ActiveTab =
+  | "calendar"
   | "deadlines"
   | "schedule"
   | "notifications"
@@ -48,6 +50,7 @@ const NAV_ITEMS: Array<{
   label: string;
   icon: typeof CalendarClock;
 }> = [
+  { id: "calendar", label: "Calendar", icon: Calendar },
   { id: "deadlines", label: "Deadlines", icon: CalendarClock },
   { id: "schedule", label: "Schedule", icon: CalendarDays },
   { id: "notifications", label: "Notifications", icon: Bell },
@@ -370,7 +373,7 @@ export function AppShell({
       {/* Mobile bottom tab bar */}
       <nav
         aria-label="Mobile navigation"
-        className="fixed inset-x-0 bottom-0 z-30 grid grid-cols-6 border-t border-[#D9E0DB] bg-white md:hidden"
+        className="fixed inset-x-0 bottom-0 z-30 grid grid-cols-7 border-t border-[#D9E0DB] bg-white md:hidden"
       >
         {NAV_ITEMS.map((item) => {
           const Icon = item.icon;

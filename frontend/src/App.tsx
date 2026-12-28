@@ -19,6 +19,7 @@ import {
 } from "./api/client";
 import { AnnouncementsView } from "./components/AnnouncementsView";
 import { AppShell, type ActiveTab } from "./components/AppShell";
+import { CalendarView } from "./components/CalendarView";
 import { DeadlinesView } from "./components/DeadlinesView";
 import { MaterialsView } from "./components/MaterialsView";
 import { NotificationsView } from "./components/NotificationsView";
@@ -55,7 +56,7 @@ export default function App() {
     useState<AttendanceSummaryResponse | null>(null);
   const [holidays, setHolidays] = useState<AcademicHoliday[]>([]);
 
-  const [activeTab, setActiveTab] = useState<ActiveTab>("deadlines");
+  const [activeTab, setActiveTab] = useState<ActiveTab>("calendar");
   const [scheduleSubTab, setScheduleSubTab] = useState<ScheduleSubTab>("today");
   const [organizerInitialFilter, setOrganizerInitialFilter] = useState<string>("all");
   const [semesterScope, setSemesterScope] = useState<string>("current");
@@ -459,6 +460,37 @@ export default function App() {
     });
   };
 
+  const handleCreateManualAssignment = async (payload: {
+    title: string;
+    course_id?: number | null;
+    work_type: "EXAM" | "QUIZ" | "LAB" | "VIVA" | "PERSONAL" | "ASSIGNMENT";
+    due_at?: string | null;
+    has_due_time?: boolean;
+    description?: string | null;
+  }) => {
+    const created = await api.createManualAssignment(payload);
+    await loadWorkspaceData();
+    pushToast({
+      tone: "success",
+      title: `Added "${created.title}"`,
+      body: created.due_at
+        ? "Live countdown and automatic deadline reminders are now active."
+        : "Saved under Deadlines.",
+    });
+  };
+
+  const handleDeleteManualAssignment = async (
+    assignmentId: number,
+    title: string
+  ) => {
+    await api.deleteManualAssignment(assignmentId);
+    await loadWorkspaceData();
+    pushToast({
+      tone: "success",
+      title: `Deleted "${title}"`,
+    });
+  };
+
   const handleCreateGmailSubject = async (payload: {
     name: string;
     faculty_email: string;
@@ -633,6 +665,27 @@ export default function App() {
           </div>
         ) : null}
 
+        {activeTab === "calendar" ? (
+          <CalendarView
+            assignments={assignments}
+            courses={scopedCourses}
+            timetableSlots={timetableSlots}
+            holidays={holidays}
+            attendanceSummary={attendanceSummary}
+            selectedCourseId={selectedCourseId}
+            currentSemester={currentSemester}
+            semesterScope={semesterScope}
+            nowMs={nowMs}
+            onUpdateAssignment={handleUpdateAssignment}
+            onCreateManualAssignment={handleCreateManualAssignment}
+            onDeleteManualAssignment={handleDeleteManualAssignment}
+            onScheduleChanged={refreshScheduleData}
+            onOpenScheduleTab={openScheduleTab}
+            onOpenDeadlines={() => setActiveTab("deadlines")}
+            onToast={pushToast}
+          />
+        ) : null}
+
         {activeTab === "deadlines" ? (
           <DeadlinesView
             assignments={assignments}
@@ -645,6 +698,8 @@ export default function App() {
             onSelectCourse={setSelectedCourseId}
             onUpdateAssignment={handleUpdateAssignment}
             onReclassifyAssignment={handleReclassifyAssignment}
+            onCreateManualAssignment={handleCreateManualAssignment}
+            onDeleteManualAssignment={handleDeleteManualAssignment}
             todaySchedule={todaySchedule}
             attendanceSummary={attendanceSummary}
             hasAnyTimetableSlots={timetableSlots.length > 0}

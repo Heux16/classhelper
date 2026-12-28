@@ -2,11 +2,13 @@ from __future__ import annotations
 
 from datetime import datetime, timedelta, timezone
 import logging
+import uuid
+import zlib
 from typing import Any, Literal
 
 import httpx
 from fastapi import APIRouter, Body, Depends, HTTPException, Query, Request, status
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 from sqlalchemy import delete, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -29,6 +31,7 @@ from app.models import (
     Notification,
     TimetableSlot,
     User,
+    UserPreference,
 )
 from app.services.gmail_sync_service import sync_user_gmail
 from app.services.sync_service import sync_user_classroom
@@ -60,6 +63,15 @@ class AssignmentPatch(BaseModel):
     due_at: str | None = None
     has_due_time: bool | None = None
     title: str | None = None
+
+
+class ManualAssignmentCreate(BaseModel):
+    title: str = Field(min_length=1, max_length=255)
+    course_id: int | None = None
+    work_type: Literal["EXAM", "QUIZ", "LAB", "VIVA", "PERSONAL", "ASSIGNMENT"] = "EXAM"
+    due_at: str | None = None
+    has_due_time: bool = True
+    description: str | None = Field(default=None, max_length=4000)
 
 
 class AssignmentReclassify(BaseModel):
@@ -526,6 +538,137 @@ async def list_assignments(
     return {"items": results}
 
 
+@router.post("/assignments")
+async def create_manual_assignment(
+    payload: ManualAssignmentCreate,
+    user: User = Depends(get_current_user),
+    session: AsyncSession = Depends(get_db_session),
+) -> dict[str, Any]:
+    cleaned_title = " ".join(payload.title.split()).strip()
+    if not cleaned_title:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+            detail="Task title is required",
+        )
+
+    course: Course | None = None
+    if payload.course_id is not None:
+        course = (
+            await session.execute(
+                select(Course).where(
+                    Course.id == payload.course_id,
+                    Course.user_id == user.id,
+                    Course.is_removed.is_(False),
+                )
+            )
+        ).scalar_one_or_none()
+        if course is None:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Course not found")
+    else:
+        current_sem = (
+            await session.execute(
+                select(UserPreference.current_semester).where(UserPreference.user_id == user.id)
+            )
+        ).scalar_one_or_none()
+        sem_slug = (current_sem or "general").lower().replace(" ", "-")
+        personal_gid = f"manual:personal:{sem_slug}"
+        course = (
+            await session.execute(
+                select(Course).where(
+                    Course.user_id == user.id,
+                    Course.google_course_id == personal_gid,
+                )
+            )
+        ).scalar_one_or_none()
+        if course is None:
+            course = Course(
+                user_id=user.id,
+                google_course_id=personal_gid,
+                name="Personal & College",
+                section="Manual tasks",
+                source="manual",
+                semester=current_sem,
+                color_index=zlib.crc32(personal_gid.encode("utf-8")) % 6,
+            )
+            session.add(course)
+            await session.flush()
+        elif course.is_removed:
+            course.is_removed = False
+            course.semester = current_sem
+
+    due_dt: datetime | None = None
+    if payload.due_at is not None and payload.due_at.strip():
+        try:
+            parsed = datetime.fromisoformat(payload.due_at.strip().replace("Z", "+00:00"))
+        except ValueError as exc:
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+                detail="Invalid deadline timestamp format",
+            ) from exc
+        if parsed.tzinfo is None:
+            due_dt = parsed.replace(tzinfo=timezone.utc)
+        else:
+            due_dt = parsed.astimezone(timezone.utc)
+
+    now_ts = utcnow()
+    cleaned_desc = (payload.description or "").strip() or None
+    assignment = Assignment(
+        user_id=user.id,
+        course_id=course.id,
+        google_coursework_id=f"manual:{uuid.uuid4().hex[:12]}",
+        title=cleaned_title[:512],
+        description=cleaned_desc,
+        source="manual",
+        work_type=payload.work_type,
+        alternate_link=None,
+        due_at=due_dt,
+        has_due_time=bool(payload.has_due_time) if due_dt is not None else False,
+        manual_done=False,
+        user_edited_due=True,
+        submission_state="CREATED",
+        google_creation_time=now_ts,
+        google_update_time=now_ts,
+    )
+    session.add(assignment)
+    await session.commit()
+    await session.refresh(assignment)
+    return _serialize_assignment(assignment, course, utcnow())
+
+
+@router.delete("/assignments/{assignment_id}")
+async def delete_manual_assignment(
+    assignment_id: int,
+    user: User = Depends(get_current_user),
+    session: AsyncSession = Depends(get_db_session),
+) -> dict[str, Any]:
+    assignment = (
+        await session.execute(
+            select(Assignment).where(
+                Assignment.id == assignment_id,
+                Assignment.user_id == user.id,
+            )
+        )
+    ).scalar_one_or_none()
+    if assignment is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Assignment not found")
+    if assignment.source != "manual":
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Only manually added tasks can be deleted.",
+        )
+
+    await session.execute(
+        delete(Notification).where(
+            Notification.user_id == user.id,
+            Notification.entity_type == "assignment",
+            Notification.entity_id == assignment.id,
+        )
+    )
+    await session.delete(assignment)
+    await session.commit()
+    return {"deleted": True, "id": assignment_id}
+
+
 @router.patch("/assignments/{assignment_id}")
 async def update_assignment(
     assignment_id: int,
@@ -550,7 +693,7 @@ async def update_assignment(
 
     if "is_done" in payload.model_fields_set and payload.is_done is not None:
         assignment.manual_done = bool(payload.is_done)
-        if assignment.source == "gmail":
+        if assignment.source in {"gmail", "manual"}:
             assignment.submission_state = "TURNED_IN" if payload.is_done else "CREATED"
 
     if "due_at" in payload.model_fields_set:

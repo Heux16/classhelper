@@ -11,6 +11,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.api.auth import router as auth_router
+from app.api.calendar_ics import router as calendar_router
 from app.api.classroom import router as classroom_router
 from app.api.gmail import router as gmail_router
 from app.api.notifications import router as notifications_router
@@ -98,6 +99,7 @@ def create_app(
     app.include_router(push_router)
     app.include_router(preferences_router)
     app.include_router(schedule_router)
+    app.include_router(calendar_router)
 
     return app
 

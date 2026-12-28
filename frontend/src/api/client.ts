@@ -25,7 +25,7 @@ export interface Course {
   course_state: string;
   color_index: number;
   semester: string | null;
-  source?: "classroom" | "gmail";
+  source?: "classroom" | "gmail" | "manual";
   faculty_email?: string | null;
   subject_keywords?: string | null;
   is_muted: boolean;
@@ -59,7 +59,7 @@ export interface Assignment {
   course_section: string | null;
   course_color_index: number;
   course_semester?: string | null;
-  source?: "classroom" | "gmail";
+  source?: "classroom" | "gmail" | "manual";
   google_coursework_id: string;
   title: string;
   description: string | null;
@@ -252,6 +252,24 @@ export interface AttendanceSummaryResponse {
   overall_by_sessions: AttendanceMetric;
 }
 
+export interface RangeExtraClass extends ScheduleSession {
+  id: number;
+  class_date: string;
+}
+
+export interface ScheduleRangeResponse {
+  start: string;
+  end: string;
+  extra_classes: RangeExtraClass[];
+  attendance: Record<string, AttendanceStatus>;
+}
+
+export interface CalendarFeedInfo {
+  feed_url: string;
+  deadlines_only_url: string;
+  download_url: string;
+}
+
 export class ApiError extends Error {
   status: number;
   constructor(status: number, message: string) {
@@ -335,6 +353,22 @@ export const api = {
         body: JSON.stringify(semester !== undefined ? { semester } : {}),
       }
     ),
+  createManualAssignment: (payload: {
+    title: string;
+    course_id?: number | null;
+    work_type: "EXAM" | "QUIZ" | "LAB" | "VIVA" | "PERSONAL" | "ASSIGNMENT";
+    due_at?: string | null;
+    has_due_time?: boolean;
+    description?: string | null;
+  }) =>
+    request<Assignment>("/api/v1/assignments", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+  deleteManualAssignment: (assignmentId: number) =>
+    request<{ deleted: boolean; id: number }>(`/api/v1/assignments/${assignmentId}`, {
+      method: "DELETE",
+    }),
   updateAssignment: (
     assignmentId: number,
     patch: {
@@ -513,6 +547,14 @@ export const api = {
     if (semester) qs.set("semester", semester);
     return request<DayScheduleResponse>(`/api/v1/schedule/day?${qs.toString()}`);
   },
+  getScheduleRange: (start: string, end: string, semester = "current") => {
+    const qs = new URLSearchParams();
+    qs.set("start", start);
+    qs.set("end", end);
+    if (semester) qs.set("semester", semester);
+    return request<ScheduleRangeResponse>(`/api/v1/schedule/range?${qs.toString()}`);
+  },
+  getCalendarFeedUrl: () => request<CalendarFeedInfo>("/api/v1/calendar/feed-url"),
   listTimetable: (semester = "current") => {
     const qs = new URLSearchParams();
     if (semester) qs.set("semester", semester);

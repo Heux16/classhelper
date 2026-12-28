@@ -7,8 +7,10 @@ import {
   ChevronRight,
   ExternalLink,
   Megaphone,
+  Plus,
   RotateCcw,
   Search,
+  Trash2,
   X,
 } from "lucide-react";
 import { useMemo, useState } from "react";
@@ -45,6 +47,15 @@ interface DeadlinesViewProps {
     assignmentId: number,
     target: "material" | "announcement"
   ) => Promise<void>;
+  onCreateManualAssignment: (payload: {
+    title: string;
+    course_id?: number | null;
+    work_type: "EXAM" | "QUIZ" | "LAB" | "VIVA" | "PERSONAL" | "ASSIGNMENT";
+    due_at?: string | null;
+    has_due_time?: boolean;
+    description?: string | null;
+  }) => Promise<void>;
+  onDeleteManualAssignment: (assignmentId: number, title: string) => Promise<void>;
   todaySchedule: DayScheduleResponse | null;
   attendanceSummary: AttendanceSummaryResponse | null;
   hasAnyTimetableSlots: boolean;
@@ -58,6 +69,58 @@ interface DeadlinesViewProps {
 }
 
 type StatusFilter = "all" | "active" | "missing" | "upcoming" | "turned_in";
+type ManualWorkType = "EXAM" | "QUIZ" | "LAB" | "VIVA" | "ASSIGNMENT" | "PERSONAL";
+
+const MANUAL_WORK_TYPES: Array<{ id: ManualWorkType; label: string }> = [
+  { id: "EXAM", label: "Exam" },
+  { id: "QUIZ", label: "Quiz" },
+  { id: "LAB", label: "Lab" },
+  { id: "VIVA", label: "Viva" },
+  { id: "ASSIGNMENT", label: "Assignment" },
+  { id: "PERSONAL", label: "Personal" },
+];
+
+function getManualTypeBadge(
+  workType: string,
+  source?: Assignment["source"]
+): { label: string; className: string } | null {
+  const upper = (workType || "").toUpperCase();
+  if (source !== "manual" && !["EXAM", "QUIZ", "LAB", "VIVA", "PERSONAL"].includes(upper)) {
+    return null;
+  }
+  switch (upper) {
+    case "EXAM":
+      return {
+        label: "Exam",
+        className: "border-[#B45309]/35 bg-[#FFFBEB] text-[#B45309]",
+      };
+    case "VIVA":
+      return {
+        label: "Viva",
+        className: "border-[#B45309]/35 bg-[#FFFBEB] text-[#B45309]",
+      };
+    case "QUIZ":
+      return {
+        label: "Quiz",
+        className: "border-[#0F6B54]/30 bg-[#E6F2EE] text-[#0F6B54]",
+      };
+    case "LAB":
+      return {
+        label: "Lab",
+        className: "border-[#0F6B54]/30 bg-[#E6F2EE] text-[#0F6B54]",
+      };
+    case "PERSONAL":
+      return {
+        label: "Personal",
+        className: "border-[#D9E0DB] bg-[#EEF1EC] text-[#52625D]",
+      };
+    default:
+      return {
+        label: "Manual",
+        className: "border-[#D9E0DB] bg-[#F7F8F5] text-[#52625D]",
+      };
+  }
+}
 
 function toLocalDateTimeInput(dueIso: string | null): string {
   if (!dueIso) return "";
@@ -131,6 +194,8 @@ export function DeadlinesView({
   onSelectCourse,
   onUpdateAssignment,
   onReclassifyAssignment,
+  onCreateManualAssignment,
+  onDeleteManualAssignment,
   todaySchedule,
   attendanceSummary,
   hasAnyTimetableSlots,
@@ -147,6 +212,79 @@ export function DeadlinesView({
   const [editingDue, setEditingDue] = useState(false);
   const [dueDraft, setDueDraft] = useState("");
   const [savingEdit, setSavingEdit] = useState(false);
+
+  // Quick-Add Manual Task / Exam form state
+  const [showAddForm, setShowAddForm] = useState(false);
+  const [newWorkType, setNewWorkType] = useState<ManualWorkType>("EXAM");
+  const [newTitle, setNewTitle] = useState("");
+  const [newCourseId, setNewCourseId] = useState<string>("");
+  const [newDueLocal, setNewDueLocal] = useState("");
+  const [newDescription, setNewDescription] = useState("");
+  const [addError, setAddError] = useState<string | null>(null);
+  const [creatingTask, setCreatingTask] = useState(false);
+
+  const academicCourses = useMemo(
+    () => courses.filter((c) => c.source !== "manual"),
+    [courses]
+  );
+
+  const openAddForm = () => {
+    setShowAddForm((prev) => {
+      const next = !prev;
+      if (next) {
+        setAddError(null);
+        if (selectedCourseId !== null) {
+          setNewCourseId(String(selectedCourseId));
+        } else if (academicCourses.length > 0 && !newCourseId) {
+          setNewCourseId(String(academicCourses[0].id));
+        }
+      }
+      return next;
+    });
+  };
+
+  const handleCreateManualTask = async () => {
+    const cleanTitle = newTitle.trim();
+    if (!cleanTitle) {
+      setAddError("Enter a title for the task, exam, lab, or viva.");
+      return;
+    }
+    setCreatingTask(true);
+    setAddError(null);
+    try {
+      let dueIso: string | null = null;
+      if (newDueLocal.trim()) {
+        const parsed = new Date(newDueLocal);
+        if (Number.isNaN(parsed.getTime())) {
+          setAddError("Enter a valid deadline date and time.");
+          setCreatingTask(false);
+          return;
+        }
+        dueIso = parsed.toISOString();
+      }
+      await onCreateManualAssignment({
+        title: cleanTitle,
+        course_id:
+          newWorkType === "PERSONAL" && !newCourseId
+            ? null
+            : newCourseId
+              ? Number(newCourseId)
+              : null,
+        work_type: newWorkType,
+        due_at: dueIso,
+        has_due_time: Boolean(dueIso),
+        description: newDescription.trim() || null,
+      });
+      setNewTitle("");
+      setNewDueLocal("");
+      setNewDescription("");
+      setShowAddForm(false);
+    } catch (err) {
+      setAddError(err instanceof Error ? err.message : "Could not add task.");
+    } finally {
+      setCreatingTask(false);
+    }
+  };
 
   const selectedAssignment = useMemo(
     () =>
@@ -319,6 +457,16 @@ export function DeadlinesView({
                         Gmail
                       </span>
                     ) : null}
+                    {(() => {
+                      const badge = getManualTypeBadge(item.work_type, item.source);
+                      return badge ? (
+                        <span
+                          className={`border px-1.5 py-0.5 text-[10px] font-medium ${badge.className}`}
+                        >
+                          {badge.label}
+                        </span>
+                      ) : null;
+                    })()}
                   </div>
                   <p className="mt-1 truncate text-sm font-semibold text-[#14211D]">
                     {item.title}
@@ -390,13 +538,163 @@ export function DeadlinesView({
             </span>
           ) : null}
         </div>
-        <div className="tabular-nums flex flex-wrap gap-4 text-xs text-[#52625D]">
-          <span>Overdue {counts.missing}</span>
-          <span>Due within 24h {counts.dueSoon}</span>
-          <span>Upcoming {counts.upcoming}</span>
-          <span>Turned in {counts.turnedIn}</span>
+        <div className="flex flex-wrap items-center gap-3">
+          <div className="tabular-nums flex flex-wrap gap-3 text-xs text-[#52625D]">
+            <span>Overdue {counts.missing}</span>
+            <span>Due within 24h {counts.dueSoon}</span>
+            <span>Upcoming {counts.upcoming}</span>
+            <span>Turned in {counts.turnedIn}</span>
+          </div>
+          <button
+            type="button"
+            onClick={openAddForm}
+            className="inline-flex items-center gap-1.5 bg-[#0F6B54] px-3 py-1.5 text-xs font-medium text-white hover:bg-[#0B5240]"
+          >
+            <Plus className="h-3.5 w-3.5" />
+            <span>Add task / exam</span>
+          </button>
         </div>
       </div>
+
+      {showAddForm ? (
+        <section className="mt-4 border border-[#0F6B54]/35 bg-white">
+          <div className="flex items-center justify-between border-b border-[#D9E0DB] bg-[#EEF1EC] px-4 py-2.5">
+            <h2 className="text-sm font-semibold text-[#14211D]">
+              Quick-add manual task, exam, lab, or viva
+            </h2>
+            <button
+              type="button"
+              onClick={() => setShowAddForm(false)}
+              aria-label="Close add task form"
+              className="border border-[#D9E0DB] bg-white p-1 text-[#52625D] hover:text-[#14211D]"
+            >
+              <X className="h-3.5 w-3.5" />
+            </button>
+          </div>
+          <form
+            onSubmit={(e) => {
+              e.preventDefault();
+              void handleCreateManualTask();
+            }}
+            className="space-y-3 p-4"
+          >
+            <div>
+              <span className="mb-1.5 block text-[11px] font-medium text-[#52625D]">
+                Category
+              </span>
+              <div className="flex flex-wrap gap-1.5">
+                {MANUAL_WORK_TYPES.map((t) => {
+                  const active = newWorkType === t.id;
+                  return (
+                    <button
+                      key={t.id}
+                      type="button"
+                      onClick={() => {
+                        setNewWorkType(t.id);
+                        if (t.id === "PERSONAL") {
+                          setNewCourseId("");
+                        } else if (!newCourseId && academicCourses.length > 0) {
+                          setNewCourseId(String(academicCourses[0].id));
+                        }
+                      }}
+                      className={`border px-3 py-1 text-xs font-medium transition-colors ${
+                        active
+                          ? "border-[#0F6B54] bg-[#0F6B54] text-white"
+                          : "border-[#D9E0DB] bg-[#F7F8F5] text-[#14211D] hover:border-[#0F6B54]"
+                      }`}
+                    >
+                      {t.label}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+
+            <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+              <div className="lg:col-span-2">
+                <label className="mb-1 block text-[11px] font-medium text-[#52625D]">
+                  Title
+                </label>
+                <input
+                  type="text"
+                  value={newTitle}
+                  onChange={(e) => setNewTitle(e.target.value)}
+                  placeholder="e.g. DCCN Lab Viva, Mid-Sem Exam, Submit fee receipt"
+                  className="w-full border border-[#D9E0DB] bg-[#F7F8F5] px-2.5 py-1.5 text-xs text-[#14211D] placeholder:text-[#52625D]"
+                />
+              </div>
+
+              <div>
+                <label className="mb-1 block text-[11px] font-medium text-[#52625D]">
+                  Subject
+                </label>
+                <select
+                  aria-label="Task subject"
+                  value={newCourseId}
+                  onChange={(e) => setNewCourseId(e.target.value)}
+                  className="w-full border border-[#D9E0DB] bg-white px-2.5 py-1.5 text-xs text-[#14211D]"
+                >
+                  <option value="">Personal &amp; College (general)</option>
+                  {academicCourses.map((c) => (
+                    <option key={c.id} value={String(c.id)}>
+                      {c.name}
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              <div>
+                <label className="mb-1 block text-[11px] font-medium text-[#52625D]">
+                  Date &amp; time (optional)
+                </label>
+                <input
+                  type="datetime-local"
+                  value={newDueLocal}
+                  onChange={(e) => setNewDueLocal(e.target.value)}
+                  className="tabular-nums w-full border border-[#D9E0DB] bg-white px-2.5 py-1.5 text-xs text-[#14211D]"
+                />
+              </div>
+            </div>
+
+            <div className="flex flex-col gap-2.5 sm:flex-row sm:items-end">
+              <div className="min-w-0 flex-1">
+                <label className="mb-1 block text-[11px] font-medium text-[#52625D]">
+                  Notes, room, or syllabus (optional)
+                </label>
+                <input
+                  type="text"
+                  value={newDescription}
+                  onChange={(e) => setNewDescription(e.target.value)}
+                  placeholder="e.g. Room 204, covers Unit 1–3, bring printed lab manual"
+                  className="w-full border border-[#D9E0DB] bg-[#F7F8F5] px-2.5 py-1.5 text-xs text-[#14211D] placeholder:text-[#52625D]"
+                />
+              </div>
+              <div className="flex shrink-0 items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => setShowAddForm(false)}
+                  className="border border-[#D9E0DB] bg-white px-3 py-1.5 text-xs text-[#52625D]"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  disabled={creatingTask}
+                  className="bg-[#0F6B54] px-4 py-1.5 text-xs font-medium text-white hover:bg-[#0B5240] disabled:opacity-50"
+                >
+                  {creatingTask ? "Adding…" : "Save to Deadlines"}
+                </button>
+              </div>
+            </div>
+
+            {addError ? (
+              <p className="border-l-4 border-l-[#B91C1C] bg-[#FEF2F2] px-3 py-2 text-xs text-[#B91C1C]">
+                {addError}
+              </p>
+            ) : null}
+          </form>
+        </section>
+      ) : null}
 
       {totalCoursesCount > 0 && currentSemester === null && !bannerDismissed ? (
         <div className="mt-4 flex flex-col justify-between gap-3 border border-[#D9E0DB] border-l-4 border-l-[#0F6B54] bg-white px-4 py-3 sm:flex-row sm:items-center">
@@ -445,6 +743,16 @@ export function DeadlinesView({
                     Gmail
                   </span>
                 ) : null}
+                {(() => {
+                  const badge = getManualTypeBadge(spotlight.work_type, spotlight.source);
+                  return badge ? (
+                    <span
+                      className={`border px-1.5 py-0.5 text-[10px] font-medium ${badge.className}`}
+                    >
+                      {badge.label}
+                    </span>
+                  ) : null;
+                })()}
               </div>
               <h2 className="mt-1 font-display text-2xl font-medium text-[#14211D]">
                 {spotlight.title}
@@ -699,6 +1007,19 @@ export function DeadlinesView({
                         Gmail
                       </span>
                     ) : null}
+                    {(() => {
+                      const badge = getManualTypeBadge(
+                        selectedAssignment.work_type,
+                        selectedAssignment.source
+                      );
+                      return badge ? (
+                        <span
+                          className={`border px-1.5 py-0.5 text-[10px] font-medium ${badge.className}`}
+                        >
+                          {badge.label}
+                        </span>
+                      ) : null;
+                    })()}
                   </div>
                   <h2 className="mt-1.5 font-display text-2xl font-medium text-[#14211D]">
                     {selectedAssignment.title}
@@ -782,6 +1103,26 @@ export function DeadlinesView({
                     </button>
                   </>
                 ) : null}
+
+                {selectedAssignment.source === "manual" ? (
+                  <button
+                    type="button"
+                    disabled={savingEdit}
+                    onClick={() => {
+                      setSavingEdit(true);
+                      void onDeleteManualAssignment(
+                        selectedAssignment.id,
+                        selectedAssignment.title
+                      )
+                        .then(() => setSelectedAssignmentId(null))
+                        .finally(() => setSavingEdit(false));
+                    }}
+                    className="inline-flex items-center gap-1.5 border border-[#D9E0DB] bg-white px-3 py-1.5 text-xs font-medium text-[#B91C1C] hover:border-[#B91C1C] disabled:opacity-50"
+                  >
+                    <Trash2 className="h-3.5 w-3.5" />
+                    <span>Delete task</span>
+                  </button>
+                ) : null}
               </div>
 
               {editingDue ? (
@@ -855,7 +1196,9 @@ export function DeadlinesView({
                       ? `${selectedAssignment.max_points} pts`
                       : selectedAssignment.source === "gmail"
                         ? "Faculty email"
-                        : "Ungraded"}
+                        : selectedAssignment.source === "manual"
+                          ? "Manual task"
+                          : "Ungraded"}
                   </dd>
                 </div>
               </dl>

@@ -566,6 +566,84 @@ async def get_day_schedule(
     }
 
 
+@router.get("/range")
+async def get_schedule_range(
+    start: str = Query(pattern=r"^\d{4}-\d{2}-\d{2}$"),
+    end: str = Query(pattern=r"^\d{4}-\d{2}-\d{2}$"),
+    semester: str | None = None,
+    user: User = Depends(get_current_user),
+    session: AsyncSession = Depends(get_db_session),
+) -> dict[str, Any]:
+    start_d = _parse_iso_date(start)
+    end_d = _parse_iso_date(end)
+    if end_d < start_d or (end_d - start_d).days > 62:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+            detail="Date range must be valid and at most 62 days.",
+        )
+
+    mode, target_sem = await resolve_semester_filter(session, user.id, semester)
+
+    extra_stmt = (
+        select(ExtraClass, Course)
+        .join(Course, ExtraClass.course_id == Course.id)
+        .where(
+            ExtraClass.user_id == user.id,
+            ExtraClass.class_date >= start,
+            ExtraClass.class_date <= end,
+            Course.is_removed.is_(False),
+        )
+    )
+    extra_stmt = _apply_course_semester_filter(extra_stmt, mode, target_sem)
+    extra_rows = (await session.execute(extra_stmt)).all()
+
+    att_rows = list(
+        (
+            await session.execute(
+                select(AttendanceRecord).where(
+                    AttendanceRecord.user_id == user.id,
+                    AttendanceRecord.class_date >= start,
+                    AttendanceRecord.class_date <= end,
+                )
+            )
+        )
+        .scalars()
+        .all()
+    )
+    attendance_map = {row.session_key: row.status for row in att_rows}
+
+    extras = [
+        {
+            "id": extra.id,
+            "session_key": f"extra:{extra.id}:{extra.class_date}",
+            "kind": "extra",
+            "timetable_slot_id": None,
+            "extra_class_id": extra.id,
+            "course_id": course.id,
+            "course_name": course.name,
+            "course_color_index": course.color_index,
+            "course_semester": course.semester,
+            "class_date": extra.class_date,
+            "start_time": extra.start_time,
+            "end_time": extra.end_time,
+            "duration_hours": extra.duration_hours,
+            "class_type": extra.class_type,
+            "room": extra.room or course.room,
+            "note": extra.note,
+            "attendance_status": attendance_map.get(f"extra:{extra.id}:{extra.class_date}"),
+        }
+        for extra, course in extra_rows
+    ]
+    extras.sort(key=lambda e: (e["class_date"], e["start_time"]))
+
+    return {
+        "start": start,
+        "end": end,
+        "extra_classes": extras,
+        "attendance": attendance_map,
+    }
+
+
 @router.post("/extra-classes")
 async def create_extra_class(
     payload: ExtraClassCreate,
@@ -753,7 +831,11 @@ async def get_attendance_summary(
     session: AsyncSession = Depends(get_db_session),
 ) -> dict[str, Any]:
     mode, target_sem = await resolve_semester_filter(session, user.id, semester)
-    course_stmt = select(Course).where(Course.user_id == user.id, Course.is_removed.is_(False))
+    course_stmt = select(Course).where(
+        Course.user_id == user.id,
+        Course.is_removed.is_(False),
+        Course.source != "manual",
+    )
     course_stmt = _apply_course_semester_filter(course_stmt, mode, target_sem)
     courses = list((await session.execute(course_stmt)).scalars().all())
     courses.sort(key=lambda c: c.name.lower())
