@@ -1,4 +1,14 @@
-import { Bell, CalendarClock, Check, CheckCheck, ExternalLink, FolderOpen, Megaphone } from "lucide-react";
+import {
+  Bell,
+  CalendarClock,
+  CalendarDays,
+  Check,
+  CheckCheck,
+  ExternalLink,
+  FolderOpen,
+  Megaphone,
+  Sun,
+} from "lucide-react";
 import { useMemo, useState } from "react";
 import type { AppNotification, NotificationKind } from "../api/client";
 import { formatRelativeTime, getCourseColor } from "../utils/time";
@@ -24,6 +34,10 @@ function kindIcon(kind: NotificationKind) {
     case "deadline_changed":
     case "new_assignment":
       return <CalendarClock className="h-4 w-4 text-[#0F6B54]" />;
+    case "morning_brief":
+      return <Sun className="h-4 w-4 text-[#B45309]" />;
+    case "attendance_nudge":
+      return <CalendarDays className="h-4 w-4 text-[#0F6B54]" />;
     default:
       return <Bell className="h-4 w-4 text-[#52625D]" />;
   }
@@ -41,6 +55,10 @@ function kindLabel(kind: NotificationKind): string {
       return "Announcement";
     case "new_material":
       return "Material";
+    case "morning_brief":
+      return "Morning brief";
+    case "attendance_nudge":
+      return "Attendance nudge";
     case "sync_summary":
       return "Classroom sync";
   }

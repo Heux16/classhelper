@@ -137,6 +137,36 @@ def _ensure_semester_columns(sync_conn) -> None:  # type: ignore[no-untyped-def]
             text("UPDATE user_preferences SET semesters_json = :val WHERE semesters_json IS NULL"),
             {"val": json.dumps(DEFAULT_SEMESTERS)},
         )
+        if "morning_brief_enabled" not in pref_cols:
+            sync_conn.execute(
+                text(
+                    "ALTER TABLE user_preferences ADD COLUMN morning_brief_enabled BOOLEAN NOT NULL DEFAULT 1"
+                )
+            )
+        if "morning_brief_time" not in pref_cols:
+            sync_conn.execute(
+                text(
+                    "ALTER TABLE user_preferences ADD COLUMN morning_brief_time VARCHAR(5) NOT NULL DEFAULT '08:15'"
+                )
+            )
+        if "attendance_nudge_enabled" not in pref_cols:
+            sync_conn.execute(
+                text(
+                    "ALTER TABLE user_preferences ADD COLUMN attendance_nudge_enabled BOOLEAN NOT NULL DEFAULT 1"
+                )
+            )
+        if "attendance_nudge_time" not in pref_cols:
+            sync_conn.execute(
+                text(
+                    "ALTER TABLE user_preferences ADD COLUMN attendance_nudge_time VARCHAR(5) NOT NULL DEFAULT '18:30'"
+                )
+            )
+        if "timezone_offset_minutes" not in pref_cols:
+            sync_conn.execute(
+                text(
+                    "ALTER TABLE user_preferences ADD COLUMN timezone_offset_minutes INTEGER NOT NULL DEFAULT 330"
+                )
+            )
 
 
 async def init_db(target_engine: AsyncEngine | None = None) -> None:

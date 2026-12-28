@@ -103,6 +103,11 @@ class UserPreference(Base):
     semesters_json: Mapped[list[str]] = mapped_column(
         JSON, default=lambda: list(DEFAULT_SEMESTERS), nullable=False
     )
+    morning_brief_enabled: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
+    morning_brief_time: Mapped[str] = mapped_column(String(5), default="08:15", nullable=False)
+    attendance_nudge_enabled: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
+    attendance_nudge_time: Mapped[str] = mapped_column(String(5), default="18:30", nullable=False)
+    timezone_offset_minutes: Mapped[int] = mapped_column(Integer, default=330, nullable=False)
 
     user: Mapped[User] = relationship(back_populates="preferences")
 

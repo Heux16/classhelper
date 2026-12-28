@@ -24,6 +24,11 @@ class PreferencesUpdate(BaseModel):
     sync_interval_minutes: int | None = Field(default=None, ge=5, le=120)
     current_semester: str | None = None
     semesters: list[str] | None = Field(default=None, max_length=20)
+    morning_brief_enabled: bool | None = None
+    morning_brief_time: str | None = Field(default=None, pattern=r"^\d{2}:\d{2}$")
+    attendance_nudge_enabled: bool | None = None
+    attendance_nudge_time: str | None = Field(default=None, pattern=r"^\d{2}:\d{2}$")
+    timezone_offset_minutes: int | None = Field(default=None, ge=-720, le=840)
 
 
 def normalize_semester_label(raw: str | None) -> str | None:
@@ -73,6 +78,11 @@ def _serialize_preferences(pref: UserPreference) -> dict[str, Any]:
         "sync_interval_minutes": pref.sync_interval_minutes,
         "current_semester": pref.current_semester,
         "semesters": semesters,
+        "morning_brief_enabled": pref.morning_brief_enabled,
+        "morning_brief_time": pref.morning_brief_time or "08:15",
+        "attendance_nudge_enabled": pref.attendance_nudge_enabled,
+        "attendance_nudge_time": pref.attendance_nudge_time or "18:30",
+        "timezone_offset_minutes": pref.timezone_offset_minutes,
     }
 
 
@@ -186,6 +196,24 @@ async def update_preferences(
         pref.notify_reminders = payload.notify_reminders
     if payload.sync_interval_minutes is not None:
         pref.sync_interval_minutes = payload.sync_interval_minutes
+
+    for time_field in ("morning_brief_time", "attendance_nudge_time"):
+        raw_t = getattr(payload, time_field)
+        if raw_t is not None:
+            hh, mm = map(int, raw_t.split(":"))
+            if not (0 <= hh <= 23 and 0 <= mm <= 59):
+                raise HTTPException(
+                    status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+                    detail=f"Invalid clock time for {time_field}",
+                )
+            setattr(pref, time_field, f"{hh:02d}:{mm:02d}")
+
+    if payload.morning_brief_enabled is not None:
+        pref.morning_brief_enabled = payload.morning_brief_enabled
+    if payload.attendance_nudge_enabled is not None:
+        pref.attendance_nudge_enabled = payload.attendance_nudge_enabled
+    if payload.timezone_offset_minutes is not None:
+        pref.timezone_offset_minutes = payload.timezone_offset_minutes
 
     if "semesters" in payload.model_fields_set and payload.semesters is not None:
         pref.semesters_json = normalize_semesters_list(payload.semesters)

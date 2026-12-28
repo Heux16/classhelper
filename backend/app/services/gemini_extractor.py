@@ -344,9 +344,15 @@ async def _call_gemini_extract(
         },
     }
 
-    models_to_try = [settings.gemini_model]
-    if settings.gemini_model != "gemini-2.5-flash":
-        models_to_try.append("gemini-2.5-flash")
+    models_to_try: list[str] = []
+    for candidate in (
+        settings.gemini_model,
+        "gemini-3.5-flash-lite",
+        "gemini-3.1-flash-lite",
+        "gemini-2.5-flash",
+    ):
+        if candidate and candidate not in models_to_try:
+            models_to_try.append(candidate)
 
     headers = {"x-goog-api-key": settings.gemini_api_key}
     async with httpx.AsyncClient(timeout=float(settings.gemini_timeout_seconds)) as client:
@@ -355,9 +361,12 @@ async def _call_gemini_extract(
             for attempt in range(2):
                 try:
                     resp = await client.post(url, headers=headers, json=body)
-                    if resp.status_code in {429, 503} and attempt == 0:
-                        await asyncio.sleep(1.0)
-                        continue
+                    if resp.status_code in {429, 503}:
+                        if attempt == 0:
+                            await asyncio.sleep(1.0)
+                            continue
+                        if model_name != models_to_try[-1]:
+                            break
                     if resp.status_code in {400, 404} and model_name != models_to_try[-1]:
                         break
                     resp.raise_for_status()
@@ -388,7 +397,7 @@ async def _call_gemini_extract(
                     )
                 except httpx.HTTPStatusError as exc:
                     logger.warning("Gemini extraction failed on model %s: %s", model_name, exc)
-                    if exc.response.status_code in {429, 503} or model_name == models_to_try[-1]:
+                    if model_name == models_to_try[-1]:
                         return None
                     break
                 except Exception as exc:
@@ -474,12 +483,18 @@ async def _call_gemini_extract_batch(
         },
     }
 
-    models_to_try = [settings.gemini_model]
-    if settings.gemini_model != "gemini-2.5-flash":
-        models_to_try.append("gemini-2.5-flash")
+    models_to_try: list[str] = []
+    for candidate in (
+        settings.gemini_model,
+        "gemini-3.5-flash-lite",
+        "gemini-3.1-flash-lite",
+        "gemini-2.5-flash",
+    ):
+        if candidate and candidate not in models_to_try:
+            models_to_try.append(candidate)
 
     headers = {"x-goog-api-key": settings.gemini_api_key}
-    backoff_schedule = (4.0, 10.0)
+    backoff_schedule = (3.0,)
     by_id_email = {e.message_id: e for e in batch}
     extracted: dict[str, ExtractedEmailItem] = {}
 
@@ -489,16 +504,24 @@ async def _call_gemini_extract_batch(
             for attempt in range(len(backoff_schedule) + 1):
                 try:
                     resp = await client.post(url, headers=headers, json=body)
-                    if resp.status_code in {429, 503} and attempt < len(backoff_schedule):
-                        delay = _retry_after_delay(resp, backoff_schedule[attempt])
-                        logger.warning(
-                            "Gemini batch rate-limited (%s) on %s, retrying in %.1fs",
-                            resp.status_code,
-                            model_name,
-                            delay,
-                        )
-                        await asyncio.sleep(delay)
-                        continue
+                    if resp.status_code in {429, 503}:
+                        if attempt < len(backoff_schedule):
+                            delay = _retry_after_delay(resp, backoff_schedule[attempt])
+                            logger.warning(
+                                "Gemini batch rate-limited (%s) on %s, retrying in %.1fs",
+                                resp.status_code,
+                                model_name,
+                                delay,
+                            )
+                            await asyncio.sleep(delay)
+                            continue
+                        if model_name != models_to_try[-1]:
+                            logger.warning(
+                                "Gemini batch quota/rate-limited (%s) on %s; trying fallback model",
+                                resp.status_code,
+                                model_name,
+                            )
+                            break
                     if resp.status_code in {400, 404} and model_name != models_to_try[-1]:
                         break
                     resp.raise_for_status()
@@ -553,7 +576,7 @@ async def _call_gemini_extract_batch(
                     return extracted
                 except httpx.HTTPStatusError as exc:
                     logger.warning("Gemini batch extraction failed on %s: %s", model_name, exc)
-                    if exc.response.status_code in {429, 503} or model_name == models_to_try[-1]:
+                    if model_name == models_to_try[-1]:
                         return {}
                     break
                 except Exception as exc:

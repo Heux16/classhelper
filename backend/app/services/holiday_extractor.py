@@ -174,12 +174,18 @@ async def extract_holidays_from_image(
         },
     }
 
-    models_to_try = [settings.gemini_model]
-    if settings.gemini_model != "gemini-2.5-flash":
-        models_to_try.append("gemini-2.5-flash")
+    models_to_try: list[str] = []
+    for candidate in (
+        settings.gemini_model,
+        "gemini-3.5-flash-lite",
+        "gemini-3.1-flash-lite",
+        "gemini-2.5-flash",
+    ):
+        if candidate and candidate not in models_to_try:
+            models_to_try.append(candidate)
 
     headers = {"x-goog-api-key": settings.gemini_api_key}
-    backoff_schedule = (4.0, 10.0)
+    backoff_schedule = (2.0,)
     last_error = "Gemini Vision could not extract holidays from this image."
 
     async with httpx.AsyncClient(timeout=max(30.0, float(settings.gemini_timeout_seconds))) as client:
@@ -188,16 +194,24 @@ async def extract_holidays_from_image(
             for attempt in range(len(backoff_schedule) + 1):
                 try:
                     resp = await client.post(url, headers=headers, json=body)
-                    if resp.status_code in {429, 503} and attempt < len(backoff_schedule):
-                        delay = _retry_after_delay(resp, backoff_schedule[attempt])
-                        logger.warning(
-                            "Gemini holiday vision rate-limited (%s) on %s, retrying in %.1fs",
-                            resp.status_code,
-                            model_name,
-                            delay,
-                        )
-                        await asyncio.sleep(delay)
-                        continue
+                    if resp.status_code in {429, 503}:
+                        if attempt < len(backoff_schedule):
+                            delay = _retry_after_delay(resp, backoff_schedule[attempt])
+                            logger.warning(
+                                "Gemini holiday vision rate-limited (%s) on %s, retrying in %.1fs",
+                                resp.status_code,
+                                model_name,
+                                delay,
+                            )
+                            await asyncio.sleep(delay)
+                            continue
+                        if model_name != models_to_try[-1]:
+                            logger.warning(
+                                "Gemini holiday vision quota/rate-limited (%s) on %s; trying fallback model",
+                                resp.status_code,
+                                model_name,
+                            )
+                            break
                     if resp.status_code in {400, 404} and model_name != models_to_try[-1]:
                         break
                     resp.raise_for_status()
@@ -225,7 +239,7 @@ async def extract_holidays_from_image(
                 except httpx.HTTPStatusError as exc:
                     last_error = f"Gemini Vision returned HTTP {exc.response.status_code}."
                     logger.warning("Gemini holiday extraction failed on %s: %s", model_name, exc)
-                    if exc.response.status_code in {429, 503} or model_name == models_to_try[-1]:
+                    if model_name == models_to_try[-1]:
                         raise RuntimeError(last_error) from exc
                     break
                 except Exception as exc:

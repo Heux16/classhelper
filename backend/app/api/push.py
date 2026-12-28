@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from typing import Any
+from typing import Any, Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Request, status
 from pydantic import BaseModel
@@ -10,6 +10,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.api.deps import get_app_settings, get_current_user, get_db_session
 from app.config import Settings
 from app.models import PushSubscription, User
+from app.services.daily_push_service import send_daily_push_now
 from app.services.push_service import is_push_configured, send_push_to_user
 
 router = APIRouter(prefix="/api/v1/push", tags=["push"])
@@ -27,6 +28,10 @@ class PushSubscribeRequest(BaseModel):
 
 class PushUnsubscribeRequest(BaseModel):
     endpoint: str | None = None
+
+
+class DailyPushSendRequest(BaseModel):
+    kind: Literal["morning_brief", "attendance_nudge"]
 
 
 @router.get("/vapid-public-key")
@@ -151,3 +156,13 @@ async def send_test_push(
         "failed": failed,
         "detail": errors[0] if errors else None,
     }
+
+
+@router.post("/daily/send-now")
+async def send_daily_push_manual(
+    payload: DailyPushSendRequest,
+    user: User = Depends(get_current_user),
+    session: AsyncSession = Depends(get_db_session),
+    settings: Settings = Depends(get_app_settings),
+) -> dict[str, Any]:
+    return await send_daily_push_now(session, settings, user, payload.kind)

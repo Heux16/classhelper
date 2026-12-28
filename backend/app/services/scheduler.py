@@ -11,6 +11,7 @@ from sqlalchemy.orm import selectinload
 from app.config import Settings
 from app.database import ensure_utc, utcnow
 from app.models import User
+from app.services.daily_push_service import check_daily_push_for_user
 from app.services.gmail_sync_service import sync_user_gmail
 from app.services.reminder_service import check_reminders_for_user
 from app.services.sync_service import sync_user_classroom
@@ -29,6 +30,10 @@ async def run_reminder_cycle(
                 await check_reminders_for_user(session, settings, user)
             except Exception:
                 logger.exception("Reminder check failed for user_id=%s", user.id)
+            try:
+                await check_daily_push_for_user(session, settings, user)
+            except Exception:
+                logger.exception("Daily push check failed for user_id=%s", user.id)
 
 
 async def run_sync_cycle(

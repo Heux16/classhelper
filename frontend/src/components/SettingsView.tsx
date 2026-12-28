@@ -1,9 +1,11 @@
-import { BellOff, BellRing, Send } from "lucide-react";
-import type {
-  AuthUser,
-  Course,
-  DiscoveredSender,
-  UserPreferences,
+import { BellOff, BellRing, Clock, Send, Sun } from "lucide-react";
+import { useState } from "react";
+import {
+  api,
+  type AuthUser,
+  type Course,
+  type DiscoveredSender,
+  type UserPreferences,
 } from "../api/client";
 import type { PushState } from "../hooks/usePushNotifications";
 import { GmailFacultySection } from "./GmailFacultySection";
@@ -40,6 +42,14 @@ interface SettingsViewProps {
 const REMINDER_PRESETS = [48, 24, 6, 2, 1];
 const SYNC_INTERVALS = [5, 15, 30, 60];
 
+function formatUtcOffset(offsetMinutes: number): string {
+  const sign = offsetMinutes >= 0 ? "+" : "-";
+  const abs = Math.abs(offsetMinutes);
+  const hh = String(Math.floor(abs / 60)).padStart(2, "0");
+  const mm = String(abs % 60).padStart(2, "0");
+  return `UTC${sign}${hh}:${mm}`;
+}
+
 export function SettingsView({
   user,
   courses,
@@ -59,6 +69,51 @@ export function SettingsView({
   onRescanGmailSubject,
   onLogout,
 }: SettingsViewProps) {
+  const [dailyBusy, setDailyBusy] = useState<"morning_brief" | "attendance_nudge" | null>(
+    null
+  );
+  const [dailyStatus, setDailyStatus] = useState<{
+    tone: "success" | "info" | "error";
+    text: string;
+  } | null>(null);
+
+  const browserOffsetMinutes = -new Date().getTimezoneOffset();
+
+  const handleSendDailyNow = async (kind: "morning_brief" | "attendance_nudge") => {
+    setDailyBusy(kind);
+    setDailyStatus(null);
+    try {
+      const res = await api.sendDailyPushNow(kind);
+      if (!res.sent) {
+        setDailyStatus({
+          tone: "info",
+          text: res.skipped_reason || "Nothing to send right now.",
+        });
+        return;
+      }
+      if (res.delivered === 0 && push.mode === "local" && res.title && res.body) {
+        await push.showLocalNotification(res.title, res.body, "/", `daily-${kind}-manual`);
+      }
+      const deliveryNote =
+        res.delivered > 0
+          ? `Sent to ${res.delivered} device${res.delivered === 1 ? "" : "s"}`
+          : push.mode === "local"
+            ? "Shown as a desktop notification"
+            : "Preview generated (enable browser alerts above to receive push banners)";
+      setDailyStatus({
+        tone: "success",
+        text: `${deliveryNote}: "${res.title}" — ${res.body}`,
+      });
+    } catch (err) {
+      setDailyStatus({
+        tone: "error",
+        text: err instanceof Error ? err.message : "Could not send daily reminder.",
+      });
+    } finally {
+      setDailyBusy(null);
+    }
+  };
+
   const toggleReminderHour = (hour: number) => {
     if (!preferences) return;
     const exists = preferences.reminder_hours.includes(hour);
@@ -203,6 +258,156 @@ export function SettingsView({
           ) : null}
         </div>
       </section>
+
+      {/* Smart Daily Push Reminders */}
+      {preferences ? (
+        <section className="border border-[#D9E0DB] bg-white">
+          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#D9E0DB] bg-[#EEF1EC] px-5 py-3.5">
+            <div className="flex items-center gap-2">
+              <Sun className="h-4 w-4 text-[#0F6B54]" />
+              <h2 className="text-sm font-semibold text-[#14211D]">
+                Smart daily push reminders
+              </h2>
+            </div>
+            <div className="flex items-center gap-2 text-xs text-[#52625D]">
+              <span className="tabular-nums">
+                Timezone: {formatUtcOffset(preferences.timezone_offset_minutes)}
+              </span>
+              {preferences.timezone_offset_minutes !== browserOffsetMinutes ? (
+                <button
+                  type="button"
+                  onClick={() =>
+                    void onUpdatePreferences({
+                      timezone_offset_minutes: browserOffsetMinutes,
+                    })
+                  }
+                  className="border border-[#D9E0DB] bg-white px-2 py-0.5 text-[11px] font-medium text-[#0F6B54] hover:border-[#0F6B54]"
+                >
+                  Use device ({formatUtcOffset(browserOffsetMinutes)})
+                </button>
+              ) : null}
+            </div>
+          </div>
+
+          <div className="divide-y divide-[#D9E0DB]">
+            {/* Morning Brief */}
+            <div className="flex flex-col justify-between gap-3 px-5 py-4 sm:flex-row sm:items-center">
+              <div className="min-w-0 flex-1">
+                <label className="inline-flex cursor-pointer items-center gap-2.5">
+                  <input
+                    type="checkbox"
+                    checked={preferences.morning_brief_enabled}
+                    onChange={(e) =>
+                      void onUpdatePreferences({
+                        morning_brief_enabled: e.target.checked,
+                      })
+                    }
+                    className="h-4 w-4 accent-[#0F6B54]"
+                  />
+                  <span className="text-sm font-medium text-[#14211D]">
+                    Morning class &amp; deadline brief
+                  </span>
+                </label>
+                <p className="mt-1 text-xs text-[#52625D]">
+                  Sends one summary with today&apos;s lectures, labs, rooms, and assignments due
+                  today. Automatically skipped on weekends and saved holidays.
+                </p>
+              </div>
+              <div className="flex shrink-0 flex-wrap items-center gap-2">
+                <label className="inline-flex items-center gap-1.5 border border-[#D9E0DB] bg-[#F7F8F5] px-2.5 py-1.5 text-xs text-[#14211D]">
+                  <Clock className="h-3.5 w-3.5 text-[#52625D]" />
+                  <input
+                    type="time"
+                    aria-label="Morning brief time"
+                    value={preferences.morning_brief_time}
+                    disabled={!preferences.morning_brief_enabled}
+                    onChange={(e) => {
+                      if (e.target.value) {
+                        void onUpdatePreferences({ morning_brief_time: e.target.value });
+                      }
+                    }}
+                    className="tabular-nums bg-transparent text-xs font-medium text-[#14211D] disabled:opacity-50"
+                  />
+                </label>
+                <button
+                  type="button"
+                  disabled={dailyBusy !== null}
+                  onClick={() => void handleSendDailyNow("morning_brief")}
+                  className="border border-[#D9E0DB] bg-white px-3 py-1.5 text-xs font-medium text-[#14211D] hover:border-[#0F6B54] disabled:opacity-50"
+                >
+                  {dailyBusy === "morning_brief" ? "Sending…" : "Send brief now"}
+                </button>
+              </div>
+            </div>
+
+            {/* Evening Attendance Nudge */}
+            <div className="flex flex-col justify-between gap-3 px-5 py-4 sm:flex-row sm:items-center">
+              <div className="min-w-0 flex-1">
+                <label className="inline-flex cursor-pointer items-center gap-2.5">
+                  <input
+                    type="checkbox"
+                    checked={preferences.attendance_nudge_enabled}
+                    onChange={(e) =>
+                      void onUpdatePreferences({
+                        attendance_nudge_enabled: e.target.checked,
+                      })
+                    }
+                    className="h-4 w-4 accent-[#0F6B54]"
+                  />
+                  <span className="text-sm font-medium text-[#14211D]">
+                    Evening attendance log nudge
+                  </span>
+                </label>
+                <p className="mt-1 text-xs text-[#52625D]">
+                  Reminds you only if any of today&apos;s classes are still unmarked, and flags
+                  subjects currently below 75%.
+                </p>
+              </div>
+              <div className="flex shrink-0 flex-wrap items-center gap-2">
+                <label className="inline-flex items-center gap-1.5 border border-[#D9E0DB] bg-[#F7F8F5] px-2.5 py-1.5 text-xs text-[#14211D]">
+                  <Clock className="h-3.5 w-3.5 text-[#52625D]" />
+                  <input
+                    type="time"
+                    aria-label="Attendance nudge time"
+                    value={preferences.attendance_nudge_time}
+                    disabled={!preferences.attendance_nudge_enabled}
+                    onChange={(e) => {
+                      if (e.target.value) {
+                        void onUpdatePreferences({ attendance_nudge_time: e.target.value });
+                      }
+                    }}
+                    className="tabular-nums bg-transparent text-xs font-medium text-[#14211D] disabled:opacity-50"
+                  />
+                </label>
+                <button
+                  type="button"
+                  disabled={dailyBusy !== null}
+                  onClick={() => void handleSendDailyNow("attendance_nudge")}
+                  className="border border-[#D9E0DB] bg-white px-3 py-1.5 text-xs font-medium text-[#14211D] hover:border-[#0F6B54] disabled:opacity-50"
+                >
+                  {dailyBusy === "attendance_nudge" ? "Sending…" : "Send nudge now"}
+                </button>
+              </div>
+            </div>
+
+            {dailyStatus ? (
+              <div className="px-5 py-3">
+                <p
+                  className={`border-l-4 px-3.5 py-2.5 text-xs ${
+                    dailyStatus.tone === "error"
+                      ? "border-l-[#B91C1C] bg-[#FEF2F2] text-[#B91C1C]"
+                      : dailyStatus.tone === "info"
+                        ? "border-l-[#B45309] bg-[#FFFBEB] text-[#14211D]"
+                        : "border-l-[#0F6B54] bg-[#E6F2EE] text-[#0F6B54]"
+                  }`}
+                >
+                  {dailyStatus.text}
+                </p>
+              </div>
+            ) : null}
+          </div>
+        </section>
+      ) : null}
 
       {/* Reminder windows & notification categories */}
       {preferences ? (

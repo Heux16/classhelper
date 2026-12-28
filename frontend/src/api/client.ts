@@ -112,7 +112,9 @@ export type NotificationKind =
   | "deadline_reminder"
   | "new_announcement"
   | "new_material"
-  | "sync_summary";
+  | "sync_summary"
+  | "morning_brief"
+  | "attendance_nudge";
 
 export interface AppNotification {
   id: number;
@@ -140,6 +142,11 @@ export interface UserPreferences {
   sync_interval_minutes: number;
   current_semester: string | null;
   semesters: string[];
+  morning_brief_enabled: boolean;
+  morning_brief_time: string;
+  attendance_nudge_enabled: boolean;
+  attendance_nudge_time: string;
+  timezone_offset_minutes: number;
 }
 
 export interface SyncStats {
@@ -481,6 +488,19 @@ export const api = {
       "/api/v1/push/test",
       { method: "POST" }
     ),
+  sendDailyPushNow: (kind: "morning_brief" | "attendance_nudge") =>
+    request<{
+      sent: boolean;
+      skipped_reason: string | null;
+      title: string | null;
+      body: string | null;
+      delivered: number;
+      failed: number;
+      detail: string | null;
+    }>("/api/v1/push/daily/send-now", {
+      method: "POST",
+      body: JSON.stringify({ kind }),
+    }),
   getPreferences: () => request<UserPreferences>("/api/v1/preferences"),
   updatePreferences: (patch: Partial<UserPreferences>) =>
     request<UserPreferences>("/api/v1/preferences", {

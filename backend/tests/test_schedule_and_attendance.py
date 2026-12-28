@@ -387,3 +387,51 @@ async def test_holiday_image_extraction_and_schedule_day_skipping(
         assert len(all_holidays) == 5
 
     await engine.dispose()
+
+
+async def test_holiday_extractor_falls_back_to_flash_lite_on_429(monkeypatch) -> None:
+    from app.services.holiday_extractor import extract_holidays_from_image
+
+    called_urls: list[str] = []
+
+    async def fake_sleep(_sec: float) -> None:
+        return None
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        called_urls.append(str(request.url))
+        if "gemini-3.5-flash:" in str(request.url):
+            return httpx.Response(429, json={"error": {"message": "Quota exceeded"}})
+        return httpx.Response(
+            200,
+            json={
+                "candidates": [
+                    {
+                        "content": {
+                            "parts": [
+                                {"text": '{"holidays":[{"date":"2026-08-15","name":"Independence Day"}]}'}
+                            ]
+                        }
+                    }
+                ]
+            },
+        )
+
+    mock_transport = httpx.MockTransport(handler)
+    orig_async_client = httpx.AsyncClient
+
+    def patched_async_client(*args, **kwargs):
+        kwargs["transport"] = mock_transport
+        return orig_async_client(*args, **kwargs)
+
+    monkeypatch.setattr("app.services.holiday_extractor.httpx.AsyncClient", patched_async_client)
+    monkeypatch.setattr("app.services.holiday_extractor.asyncio.sleep", fake_sleep)
+
+    cfg = _make_settings(Path("unused.db"), gemini_adapter="real")
+    tiny_png = base64.b64encode(
+        b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR\x00\x00\x00\x01\x00\x00\x00\x01\x08\x02\x00\x00\x00\x90wS\xde"
+    ).decode("ascii")
+
+    items = await extract_holidays_from_image(tiny_png, "image/png", cfg, default_year=2026)
+    assert items == [{"date": "2026-08-15", "name": "Independence Day"}]
+    assert any("gemini-3.5-flash:" in u for u in called_urls)
+    assert any("gemini-3.5-flash-lite:" in u for u in called_urls)
