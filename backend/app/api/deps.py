@@ -27,7 +27,14 @@ async def get_current_user(
     session: AsyncSession = Depends(get_db_session),
     settings: Settings = Depends(get_app_settings),
 ) -> User:
-    token = request.cookies.get(SESSION_COOKIE_NAME)
+    token: str | None = None
+    auth_header = request.headers.get("authorization")
+    if auth_header:
+        parts = auth_header.strip().split(" ", 1)
+        if len(parts) == 2 and parts[0].lower() == "bearer" and parts[1].strip():
+            token = parts[1].strip()
+    if not token:
+        token = request.cookies.get(SESSION_COOKIE_NAME)
     if not token:
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,

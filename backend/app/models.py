@@ -63,6 +63,9 @@ class User(Base):
     push_subscriptions: Mapped[list[PushSubscription]] = relationship(
         back_populates="user", cascade="all, delete-orphan"
     )
+    mobile_push_tokens: Mapped[list[MobilePushToken]] = relationship(
+        back_populates="user", cascade="all, delete-orphan"
+    )
 
 
 class OAuthToken(Base):
@@ -316,6 +319,29 @@ class PushSubscription(Base):
     )
 
     user: Mapped[User] = relationship(back_populates="push_subscriptions")
+
+
+class MobilePushToken(Base):
+    __tablename__ = "mobile_push_tokens"
+    __table_args__ = (
+        UniqueConstraint("user_id", "token", name="uq_mobile_push_user_token"),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    user_id: Mapped[int] = mapped_column(
+        ForeignKey("users.id", ondelete="CASCADE"), index=True, nullable=False
+    )
+    token: Mapped[str] = mapped_column(String(255), nullable=False)
+    platform: Mapped[str] = mapped_column(String(32), default="android", nullable=False)
+    device_name: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=utcnow, nullable=False
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=utcnow, onupdate=utcnow, nullable=False
+    )
+
+    user: Mapped[User] = relationship(back_populates="mobile_push_tokens")
 
 
 class GmailProcessedMessage(Base):

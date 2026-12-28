@@ -11,13 +11,16 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.api.deps import get_app_settings, get_current_user, get_db_session
 from app.api.preferences import resolve_semester_filter
 from app.config import Settings
+from app.database import ensure_utc, utcnow
 from app.models import (
     AcademicHoliday,
+    Assignment,
     AttendanceRecord,
     Course,
     ExtraClass,
     TimetableSlot,
     User,
+    UserPreference,
 )
 from app.services.attendance_math import compute_attendance_metrics
 from app.services.holiday_extractor import extract_holidays_from_image
@@ -1106,3 +1109,321 @@ async def extract_holidays_image(
         await session.commit()
 
     return {"extracted": extracted, "saved_count": saved_count}
+
+
+DAY_SHORT_NAMES = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"]
+
+
+def _derive_widget_assignment_status(assignment: Assignment, now: datetime) -> str:
+    state = (assignment.submission_state or "CREATED").upper()
+    if state == "RETURNED" and assignment.assigned_grade is not None:
+        return "graded"
+    if assignment.manual_done or state in {"TURNED_IN", "RETURNED"}:
+        return "turned_in"
+    due_at = ensure_utc(assignment.due_at)
+    if due_at is None:
+        return "no_due_date"
+    if due_at < now:
+        return "missing"
+    if due_at <= now + timedelta(hours=24):
+        return "due_soon"
+    return "upcoming"
+
+
+@router.get("/widget-summary")
+async def get_widget_summary(
+    date: str | None = Query(default=None, pattern=r"^\d{4}-\d{2}-\d{2}$"),
+    semester: str | None = "current",
+    user: User = Depends(get_current_user),
+    session: AsyncSession = Depends(get_db_session),
+) -> dict[str, Any]:
+    """Compact single-request payload powering Android home-screen widgets:
+    Today's Classes + 1-Tap Attendance, Full Week Calendar, Next Deadlines, and 75% Attendance.
+    """
+    now_utc = utcnow()
+    pref = (
+        await session.execute(select(UserPreference).where(UserPreference.user_id == user.id))
+    ).scalar_one_or_none()
+    tz_offset_min = pref.timezone_offset_minutes if pref is not None else 330
+    local_now = now_utc + timedelta(minutes=tz_offset_min)
+
+    target_date = _parse_iso_date(date) if date else local_now.date()
+    today_iso = target_date.strftime("%Y-%m-%d")
+    monday = target_date - timedelta(days=target_date.weekday())
+    week_dates = [monday + timedelta(days=offset) for offset in range(7)]
+    week_start_iso = week_dates[0].strftime("%Y-%m-%d")
+    week_end_iso = week_dates[6].strftime("%Y-%m-%d")
+
+    mode, target_sem = await resolve_semester_filter(session, user.id, semester)
+
+    # 1. Courses in scope
+    course_stmt = select(Course).where(
+        Course.user_id == user.id,
+        Course.is_removed.is_(False),
+    )
+    course_stmt = _apply_course_semester_filter(course_stmt, mode, target_sem)
+    all_courses = list((await session.execute(course_stmt)).scalars().all())
+    course_by_id = {c.id: c for c in all_courses}
+    academic_courses = sorted(
+        [c for c in all_courses if c.source != "manual"],
+        key=lambda c: c.name.lower(),
+    )
+
+    # 2. Timetable slots for active courses
+    slot_stmt = (
+        select(TimetableSlot, Course)
+        .join(Course, TimetableSlot.course_id == Course.id)
+        .where(TimetableSlot.user_id == user.id, Course.is_removed.is_(False))
+    )
+    slot_stmt = _apply_course_semester_filter(slot_stmt, mode, target_sem)
+    slot_rows = (await session.execute(slot_stmt)).all()
+    slots_by_dow: dict[int, list[tuple[TimetableSlot, Course]]] = {i: [] for i in range(7)}
+    for slot, course in slot_rows:
+        if 0 <= slot.day_of_week <= 6:
+            slots_by_dow[slot.day_of_week].append((slot, course))
+
+    # 3. Extra classes in the visible week
+    extra_stmt = (
+        select(ExtraClass, Course)
+        .join(Course, ExtraClass.course_id == Course.id)
+        .where(
+            ExtraClass.user_id == user.id,
+            ExtraClass.class_date >= week_start_iso,
+            ExtraClass.class_date <= week_end_iso,
+            Course.is_removed.is_(False),
+        )
+    )
+    extra_stmt = _apply_course_semester_filter(extra_stmt, mode, target_sem)
+    extra_rows = (await session.execute(extra_stmt)).all()
+    extras_by_date: dict[str, list[tuple[ExtraClass, Course]]] = {}
+    for extra, course in extra_rows:
+        extras_by_date.setdefault(extra.class_date, []).append((extra, course))
+
+    # 4. Holidays in the visible week
+    holiday_rows = list(
+        (
+            await session.execute(
+                select(AcademicHoliday).where(
+                    AcademicHoliday.user_id == user.id,
+                    AcademicHoliday.holiday_date >= week_start_iso,
+                    AcademicHoliday.holiday_date <= week_end_iso,
+                )
+            )
+        )
+        .scalars()
+        .all()
+    )
+    holiday_by_date = {row.holiday_date: row for row in holiday_rows}
+
+    # 5. Attendance records (all records for active academic courses + week lookup)
+    academic_ids = [c.id for c in academic_courses]
+    all_att_rows: list[AttendanceRecord] = []
+    if academic_ids:
+        all_att_rows = list(
+            (
+                await session.execute(
+                    select(AttendanceRecord).where(
+                        AttendanceRecord.user_id == user.id,
+                        AttendanceRecord.course_id.in_(academic_ids),
+                    )
+                )
+            )
+            .scalars()
+            .all()
+        )
+    week_att_rows = [
+        r for r in all_att_rows if week_start_iso <= r.class_date <= week_end_iso
+    ]
+    att_by_session_key = {r.session_key: r for r in week_att_rows}
+
+    # 6. Assignments in scope
+    assign_stmt = (
+        select(Assignment, Course)
+        .join(Course, Assignment.course_id == Course.id)
+        .where(Assignment.user_id == user.id, Course.is_removed.is_(False))
+    )
+    assign_stmt = _apply_course_semester_filter(assign_stmt, mode, target_sem)
+    assign_rows = (await session.execute(assign_stmt)).all()
+
+    deadlines_by_local_date: dict[str, list[dict[str, Any]]] = {}
+    pending_deadlines: list[tuple[int, datetime, dict[str, Any]]] = []
+
+    for assign, course in assign_rows:
+        derived = _derive_widget_assignment_status(assign, now_utc)
+        due_utc = ensure_utc(assign.due_at)
+        is_done = derived in {"turned_in", "graded"}
+        item = {
+            "id": assign.id,
+            "course_id": course.id,
+            "course_name": course.name,
+            "course_color_index": course.color_index,
+            "title": assign.title,
+            "work_type": assign.work_type,
+            "due_at": due_utc.isoformat() if due_utc else None,
+            "has_due_time": assign.has_due_time,
+            "derived_status": derived,
+            "is_done": is_done,
+        }
+        if due_utc is not None:
+            local_due_iso = (due_utc + timedelta(minutes=tz_offset_min)).date().strftime("%Y-%m-%d")
+            if week_start_iso <= local_due_iso <= week_end_iso:
+                deadlines_by_local_date.setdefault(local_due_iso, []).append(item)
+
+        if derived in {"missing", "due_soon", "upcoming"} and due_utc is not None:
+            priority = 0 if derived == "missing" else (1 if derived == "due_soon" else 2)
+            pending_deadlines.append((priority, due_utc, item))
+
+    pending_deadlines.sort(key=lambda entry: (entry[0], entry[1]))
+    top_deadlines = [entry[2] for entry in pending_deadlines[:8]]
+
+    # 7. Build 7-day Week Calendar + Today sessions
+    week_days_payload: list[dict[str, Any]] = []
+    today_payload: dict[str, Any] | None = None
+
+    for day_obj in week_dates:
+        iso = day_obj.strftime("%Y-%m-%d")
+        dow = day_obj.weekday()
+        hol = holiday_by_date.get(iso)
+        day_sessions: list[dict[str, Any]] = []
+
+        for slot, course in slots_by_dow.get(dow, []):
+            skey = f"slot:{slot.id}:{iso}"
+            rec = att_by_session_key.get(skey)
+            day_sessions.append(
+                {
+                    "session_key": skey,
+                    "kind": "regular",
+                    "timetable_slot_id": slot.id,
+                    "extra_class_id": None,
+                    "course_id": course.id,
+                    "course_name": course.name,
+                    "course_color_index": course.color_index,
+                    "start_time": slot.start_time,
+                    "end_time": slot.end_time,
+                    "duration_hours": slot.duration_hours,
+                    "class_type": slot.class_type,
+                    "room": slot.room or course.room,
+                    "note": rec.note if rec else None,
+                    "is_holiday_skipped": hol is not None,
+                    "attendance_status": rec.status if rec else None,
+                }
+            )
+
+        for extra, course in extras_by_date.get(iso, []):
+            skey = f"extra:{extra.id}:{iso}"
+            rec = att_by_session_key.get(skey)
+            day_sessions.append(
+                {
+                    "session_key": skey,
+                    "kind": "extra",
+                    "timetable_slot_id": None,
+                    "extra_class_id": extra.id,
+                    "course_id": course.id,
+                    "course_name": course.name,
+                    "course_color_index": course.color_index,
+                    "start_time": extra.start_time,
+                    "end_time": extra.end_time,
+                    "duration_hours": extra.duration_hours,
+                    "class_type": extra.class_type,
+                    "room": extra.room or course.room,
+                    "note": (rec.note if rec and rec.note else extra.note),
+                    "is_holiday_skipped": False,
+                    "attendance_status": rec.status if rec else None,
+                }
+            )
+
+        day_sessions.sort(key=lambda s: (s["start_time"], 0 if s["kind"] == "regular" else 1))
+        visible_classes = [s for s in day_sessions if not s["is_holiday_skipped"]]
+
+        day_deadlines = deadlines_by_local_date.get(iso, [])
+        day_deadlines.sort(key=lambda d: (d["is_done"], d["due_at"] or ""))
+        pending_count = sum(1 for d in day_deadlines if not d["is_done"])
+
+        week_days_payload.append(
+            {
+                "date": iso,
+                "day_of_week": dow,
+                "day_short": DAY_SHORT_NAMES[dow],
+                "day_number": day_obj.day,
+                "is_today": iso == today_iso,
+                "holiday": _serialize_holiday(hol) if hol else None,
+                "classes": visible_classes,
+                "deadlines": day_deadlines,
+                "crunch_day": pending_count >= 2,
+            }
+        )
+
+        if iso == today_iso:
+            today_payload = {
+                "date": iso,
+                "day_of_week": dow,
+                "day_name": DAY_NAMES[dow],
+                "holiday": _serialize_holiday(hol) if hol else None,
+                "sessions": day_sessions,
+            }
+
+    # 8. 75% Attendance summary sorted by risk (danger -> borderline -> safe -> none)
+    att_by_course: dict[int, list[AttendanceRecord]] = {c.id: [] for c in academic_courses}
+    for rec in all_att_rows:
+        if rec.course_id in att_by_course:
+            att_by_course[rec.course_id].append(rec)
+
+    att_items: list[dict[str, Any]] = []
+    total_sp = total_sa = total_sc = 0
+    for course in academic_courses:
+        crecs = att_by_course[course.id]
+        sp = sum(1 for r in crecs if r.status == "present")
+        sa = sum(1 for r in crecs if r.status == "absent")
+        sc = sum(1 for r in crecs if r.status == "cancelled")
+        total_sp += sp
+        total_sa += sa
+        total_sc += sc
+        metrics = compute_attendance_metrics(
+            sp, sa, sc, unit_singular="class", unit_plural="classes"
+        )
+        att_items.append(
+            {
+                "course_id": course.id,
+                "course_name": course.name,
+                "course_color_index": course.color_index,
+                "by_sessions": metrics,
+            }
+        )
+
+    status_rank = {"danger": 0, "borderline": 1, "safe": 2, "none": 3}
+    att_items.sort(
+        key=lambda item: (
+            status_rank.get(item["by_sessions"]["status"], 4),
+            item["by_sessions"]["percentage"]
+            if item["by_sessions"]["percentage"] is not None
+            else 999.0,
+            item["course_name"].lower(),
+        )
+    )
+    low_count = sum(1 for item in att_items if item["by_sessions"]["status"] == "danger")
+
+    week_label = (
+        f"{week_dates[0].strftime('%b %d')} – {week_dates[6].strftime('%b %d, %Y')}"
+    )
+
+    return {
+        "generated_at": now_utc.isoformat(),
+        "today_date": today_iso,
+        "timezone_offset_minutes": tz_offset_min,
+        "current_semester": pref.current_semester if pref else None,
+        "today": today_payload,
+        "week": {
+            "start_date": week_start_iso,
+            "end_date": week_end_iso,
+            "label": week_label,
+            "days": week_days_payload,
+        },
+        "deadlines": top_deadlines,
+        "attendance": {
+            "overall_by_sessions": compute_attendance_metrics(
+                total_sp, total_sa, total_sc, unit_singular="class", unit_plural="classes"
+            ),
+            "low_count": low_count,
+            "courses": att_items,
+        },
+    }

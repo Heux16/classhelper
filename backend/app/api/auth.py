@@ -42,16 +42,35 @@ logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/api/v1/auth", tags=["auth"])
 
 
+ALLOWED_MOBILE_REDIRECT_PREFIXES = ("classhelper://", "exp://", "exps://")
+
+
+def _normalize_mobile_redirect(client: str | None, redirect_uri: str | None) -> str | None:
+    if redirect_uri:
+        candidate = redirect_uri.strip()
+        if any(candidate.startswith(prefix) for prefix in ALLOWED_MOBILE_REDIRECT_PREFIXES):
+            return candidate
+    if client == "mobile":
+        return "classhelper://auth/callback"
+    return None
+
+
 def _frontend_error_redirect(
     settings: Settings,
     error_code: str,
+    *,
+    mobile_redirect: str | None = None,
     **extra: str,
 ) -> RedirectResponse:
     params = {"auth_error": error_code}
     for key, val in extra.items():
         if val:
             params[key] = val
-    target = f"{settings.app_base_url}/?{urlencode(params)}"
+    if mobile_redirect:
+        sep = "&" if "?" in mobile_redirect else "?"
+        target = f"{mobile_redirect}{sep}{urlencode(params)}"
+    else:
+        target = f"{settings.app_base_url}/?{urlencode(params)}"
     resp = RedirectResponse(url=target, status_code=302)
     clear_oauth_state_cookie(resp, settings)
     return resp
@@ -91,10 +110,14 @@ async def _background_initial_sync(
 @router.get("/google/login")
 async def google_login(
     request: Request,
+    client: str | None = None,
+    redirect_uri: str | None = None,
     settings: Settings = Depends(get_app_settings),
 ) -> RedirectResponse:
     mgr = SessionManager(settings.session_secret)
-    nonce, signed_state = mgr.create_oauth_state()
+    mobile_redirect = _normalize_mobile_redirect(client, redirect_uri)
+    extra = {"client": "mobile", "mobile_redirect": mobile_redirect} if mobile_redirect else None
+    nonce, signed_state = mgr.create_oauth_state(extra=extra)
 
     if settings.google_adapter == "mock":
         redirect_url = f"{settings.api_base_url}/api/v1/auth/callback?{urlencode({'code': 'mock-code', 'state': nonce})}"
@@ -115,16 +138,27 @@ async def google_callback(
     session: AsyncSession = Depends(get_db_session),
     settings: Settings = Depends(get_app_settings),
 ) -> RedirectResponse:
-    if error:
-        return _frontend_error_redirect(settings, "oauth_denied", detail=error)
-
     cookie_state = request.cookies.get(OAUTH_STATE_COOKIE_NAME)
     mgr = SessionManager(settings.session_secret)
-    if not mgr.verify_oauth_state(cookie_state, state):
+    state_data = mgr.verify_oauth_state(cookie_state, state)
+    mobile_redirect = (
+        state_data.get("mobile_redirect")
+        if isinstance(state_data, dict) and isinstance(state_data.get("mobile_redirect"), str)
+        else None
+    )
+
+    if error:
+        return _frontend_error_redirect(
+            settings, "oauth_denied", mobile_redirect=mobile_redirect, detail=error
+        )
+
+    if not state_data:
         return _frontend_error_redirect(settings, "invalid_state")
 
     if not code:
-        return _frontend_error_redirect(settings, "missing_code")
+        return _frontend_error_redirect(
+            settings, "missing_code", mobile_redirect=mobile_redirect
+        )
 
     try:
         if settings.google_adapter == "mock" and code == "mock-code":
@@ -145,17 +179,22 @@ async def google_callback(
             userinfo = await fetch_userinfo(token_data["access_token"])
     except Exception:
         logger.exception("Failed to exchange Google OAuth code")
-        return _frontend_error_redirect(settings, "oauth_exchange_failed")
+        return _frontend_error_redirect(
+            settings, "oauth_exchange_failed", mobile_redirect=mobile_redirect
+        )
 
     email = str(userinfo.get("email") or "").strip().lower()
     google_sub = str(userinfo.get("sub") or "").strip()
     if not email or not google_sub:
-        return _frontend_error_redirect(settings, "missing_profile")
+        return _frontend_error_redirect(
+            settings, "missing_profile", mobile_redirect=mobile_redirect
+        )
 
     if not validate_email_domain(email, settings.allowed_email_suffix):
         return _frontend_error_redirect(
             settings,
             "domain_not_allowed",
+            mobile_redirect=mobile_redirect,
             allowed=settings.allowed_email_suffix,
             email=email,
         )
@@ -216,9 +255,17 @@ async def google_callback(
     await session.commit()
 
     session_token = mgr.sign_session(user.id)
-    response = RedirectResponse(url=f"{settings.app_base_url}/", status_code=302)
-    set_session_cookie(response, session_token, settings)
-    clear_oauth_state_cookie(response, settings)
+    if mobile_redirect:
+        sep = "&" if "?" in mobile_redirect else "?"
+        response = RedirectResponse(
+            url=f"{mobile_redirect}{sep}{urlencode({'token': session_token})}",
+            status_code=302,
+        )
+        clear_oauth_state_cookie(response, settings)
+    else:
+        response = RedirectResponse(url=f"{settings.app_base_url}/", status_code=302)
+        set_session_cookie(response, session_token, settings)
+        clear_oauth_state_cookie(response, settings)
 
     factory = getattr(request.app.state, "session_factory", None) or async_session_factory
     custom_client = getattr(request.app.state, "classroom_client", None)

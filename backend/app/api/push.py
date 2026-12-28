@@ -9,7 +9,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.deps import get_app_settings, get_current_user, get_db_session
 from app.config import Settings
-from app.models import PushSubscription, User
+from app.models import MobilePushToken, PushSubscription, User
 from app.services.daily_push_service import send_daily_push_now
 from app.services.push_service import is_push_configured, send_push_to_user
 
@@ -34,6 +34,16 @@ class DailyPushSendRequest(BaseModel):
     kind: Literal["morning_brief", "attendance_nudge"]
 
 
+class MobilePushRegisterRequest(BaseModel):
+    token: str
+    platform: Literal["android", "ios"] = "android"
+    device_name: str | None = None
+
+
+class MobilePushUnregisterRequest(BaseModel):
+    token: str | None = None
+
+
 @router.get("/vapid-public-key")
 async def get_vapid_public_key(
     settings: Settings = Depends(get_app_settings),
@@ -54,10 +64,85 @@ async def get_push_status(
         PushSubscription.user_id == user.id
     )
     count = int((await session.execute(count_stmt)).scalar_one() or 0)
+    mob_stmt = select(func.count(MobilePushToken.id)).where(
+        MobilePushToken.user_id == user.id
+    )
+    mobile_count = int((await session.execute(mob_stmt)).scalar_one() or 0)
     return {
-        "configured": is_push_configured(settings),
+        "configured": is_push_configured(settings) or mobile_count > 0,
         "subscription_count": count,
+        "mobile_token_count": mobile_count,
     }
+
+
+@router.post("/mobile/register")
+async def register_mobile_push(
+    payload: MobilePushRegisterRequest,
+    user: User = Depends(get_current_user),
+    session: AsyncSession = Depends(get_db_session),
+) -> dict[str, Any]:
+    token = payload.token.strip()
+    if not token or len(token) > 255:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Valid mobile push token is required",
+        )
+
+    stmt = select(MobilePushToken).where(
+        MobilePushToken.user_id == user.id,
+        MobilePushToken.token == token,
+    )
+    existing = (await session.execute(stmt)).scalar_one_or_none()
+    device_name = payload.device_name.strip()[:255] if payload.device_name else None
+    if existing is None:
+        session.add(
+            MobilePushToken(
+                user_id=user.id,
+                token=token,
+                platform=payload.platform,
+                device_name=device_name,
+            )
+        )
+    else:
+        existing.platform = payload.platform
+        if device_name is not None:
+            existing.device_name = device_name
+    await session.commit()
+
+    mob_count = int(
+        (
+            await session.execute(
+                select(func.count(MobilePushToken.id)).where(MobilePushToken.user_id == user.id)
+            )
+        ).scalar_one()
+        or 0
+    )
+    return {"ok": True, "mobile_token_count": mob_count}
+
+
+@router.post("/mobile/unregister")
+async def unregister_mobile_push(
+    payload: MobilePushUnregisterRequest,
+    user: User = Depends(get_current_user),
+    session: AsyncSession = Depends(get_db_session),
+) -> dict[str, Any]:
+    stmt = select(MobilePushToken).where(MobilePushToken.user_id == user.id)
+    if payload.token:
+        stmt = stmt.where(MobilePushToken.token == payload.token.strip())
+    rows = (await session.execute(stmt)).scalars().all()
+    for row in rows:
+        await session.delete(row)
+    await session.commit()
+
+    mob_count = int(
+        (
+            await session.execute(
+                select(func.count(MobilePushToken.id)).where(MobilePushToken.user_id == user.id)
+            )
+        ).scalar_one()
+        or 0
+    )
+    return {"ok": True, "mobile_token_count": mob_count}
 
 
 @router.post("/subscribe")
@@ -131,7 +216,15 @@ async def send_test_push(
     session: AsyncSession = Depends(get_db_session),
     settings: Settings = Depends(get_app_settings),
 ) -> dict[str, Any]:
-    if not is_push_configured(settings):
+    mob_count = int(
+        (
+            await session.execute(
+                select(func.count(MobilePushToken.id)).where(MobilePushToken.user_id == user.id)
+            )
+        ).scalar_one()
+        or 0
+    )
+    if not is_push_configured(settings) and mob_count == 0:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="VAPID keys are not configured on the server",
@@ -144,7 +237,7 @@ async def send_test_push(
         user.id,
         {
             "title": "ClassHelper alerts active",
-            "body": "You will receive browser alerts for new Classroom posts and deadlines.",
+            "body": "You will receive alerts for new Classroom posts, attendance nudges, and deadlines.",
             "url": "/",
             "tag": "classhelper-test",
             "kind": "test",
