@@ -97,6 +97,11 @@ export function AnnouncementsView({
                     style={{ backgroundColor: getCourseColor(item.course_color_index) }}
                   />
                   <span>{item.course_name}</span>
+                  {item.alternate_link?.includes("mail.google.com") ? (
+                    <span className="border border-[#D9E0DB] bg-[#F7F8F5] px-1.5 py-0.5 text-[11px] font-medium text-[#52625D]">
+                      Gmail
+                    </span>
+                  ) : null}
                   {item.course_section ? (
                     <span className="text-[#52625D]">{item.course_section}</span>
                   ) : null}
@@ -112,7 +117,11 @@ export function AnnouncementsView({
                       rel="noreferrer"
                       className="inline-flex items-center gap-1 font-medium text-[#0F6B54] hover:underline"
                     >
-                      <span>Open</span>
+                      <span>
+                        {item.alternate_link.includes("mail.google.com")
+                          ? "Open in Gmail"
+                          : "Open"}
+                      </span>
                       <ExternalLink className="h-3 w-3" />
                     </a>
                   ) : null}

@@ -1,6 +1,12 @@
 import { BellOff, BellRing, Send } from "lucide-react";
-import type { AuthUser, Course, UserPreferences } from "../api/client";
+import type {
+  AuthUser,
+  Course,
+  DiscoveredSender,
+  UserPreferences,
+} from "../api/client";
 import type { PushState } from "../hooks/usePushNotifications";
+import { GmailFacultySection } from "./GmailFacultySection";
 import { SemesterOrganizer } from "./SemesterOrganizer";
 
 interface SettingsViewProps {
@@ -19,6 +25,15 @@ interface SettingsViewProps {
   onDeleteCourse: (courseId: number, courseName: string) => Promise<void>;
   onBulkDeleteCourses: (courseIds: number[]) => Promise<void>;
   onRestoreCourse: (courseId: number, semester?: string | null) => Promise<void>;
+  onCreateGmailSubject: (payload: {
+    name: string;
+    faculty_email: string;
+    semester?: string | null;
+    subject_keywords?: string | null;
+  }) => Promise<void>;
+  onDiscoverGmailSenders: () => Promise<DiscoveredSender[]>;
+  onSyncGmail: () => Promise<void>;
+  onRescanGmailSubject: (courseId: number, name: string) => Promise<void>;
   onLogout: () => void;
 }
 
@@ -38,6 +53,10 @@ export function SettingsView({
   onDeleteCourse,
   onBulkDeleteCourses,
   onRestoreCourse,
+  onCreateGmailSubject,
+  onDiscoverGmailSenders,
+  onSyncGmail,
+  onRescanGmailSubject,
   onLogout,
 }: SettingsViewProps) {
   const toggleReminderHour = (hour: number) => {
@@ -75,6 +94,17 @@ export function SettingsView({
           onRestoreCourse={onRestoreCourse}
         />
       ) : null}
+
+      {/* Gmail Faculty Tracking */}
+      <GmailFacultySection
+        gmailConnected={Boolean(user.gmail_connected)}
+        courses={courses}
+        preferences={preferences}
+        onCreateSubject={onCreateGmailSubject}
+        onDiscoverSenders={onDiscoverGmailSenders}
+        onSyncGmail={onSyncGmail}
+        onRescanSubject={onRescanGmailSubject}
+      />
 
       {/* Browser Push Section */}
       <section className="border border-[#D9E0DB] bg-white">

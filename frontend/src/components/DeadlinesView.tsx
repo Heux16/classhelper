@@ -1,8 +1,13 @@
 import {
+  BookOpen,
+  CalendarClock,
+  Check,
   CheckCircle2,
   ChevronDown,
   ChevronRight,
   ExternalLink,
+  Megaphone,
+  RotateCcw,
   Search,
   X,
 } from "lucide-react";
@@ -24,11 +29,29 @@ interface DeadlinesViewProps {
   onOpenOrganizer: () => void;
   selectedCourseId: number | null;
   onSelectCourse: (courseId: number | null) => void;
+  onUpdateAssignment: (
+    assignmentId: number,
+    patch: { is_done?: boolean; due_at?: string | null; has_due_time?: boolean }
+  ) => Promise<void>;
+  onReclassifyAssignment: (
+    assignmentId: number,
+    target: "material" | "announcement"
+  ) => Promise<void>;
   nowMs: number;
   loading: boolean;
 }
 
 type StatusFilter = "all" | "active" | "missing" | "upcoming" | "turned_in";
+
+function toLocalDateTimeInput(dueIso: string | null): string {
+  if (!dueIso) return "";
+  const d = new Date(dueIso);
+  if (Number.isNaN(d.getTime())) return "";
+  const pad = (n: number) => String(n).padStart(2, "0");
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(
+    d.getHours()
+  )}:${pad(d.getMinutes())}`;
+}
 
 function statusLabel(assignment: Assignment): string {
   switch (assignment.derived_status) {
@@ -45,6 +68,9 @@ function statusLabel(assignment: Assignment): string {
         ? `Graded ${assignment.assigned_grade}/${assignment.max_points}`
         : "Graded";
     case "turned_in":
+      if (assignment.manual_done && assignment.source === "classroom") {
+        return "Marked done";
+      }
       return assignment.late ? "Turned in late" : "Turned in";
   }
 }
@@ -87,14 +113,33 @@ export function DeadlinesView({
   onOpenOrganizer,
   selectedCourseId,
   onSelectCourse,
+  onUpdateAssignment,
+  onReclassifyAssignment,
   nowMs,
   loading,
 }: DeadlinesViewProps) {
   const [statusFilter, setStatusFilter] = useState<StatusFilter>("all");
   const [search, setSearch] = useState("");
-  const [selectedAssignment, setSelectedAssignment] = useState<Assignment | null>(null);
+  const [selectedAssignmentId, setSelectedAssignmentId] = useState<number | null>(null);
   const [showCompleted, setShowCompleted] = useState(false);
   const [bannerDismissed, setBannerDismissed] = useState(false);
+  const [editingDue, setEditingDue] = useState(false);
+  const [dueDraft, setDueDraft] = useState("");
+  const [savingEdit, setSavingEdit] = useState(false);
+
+  const selectedAssignment = useMemo(
+    () =>
+      selectedAssignmentId === null
+        ? null
+        : assignments.find((a) => a.id === selectedAssignmentId) ?? null,
+    [assignments, selectedAssignmentId]
+  );
+
+  const openDetailDrawer = (item: Assignment) => {
+    setSelectedAssignmentId(item.id);
+    setEditingDue(false);
+    setDueDraft(toLocalDateTimeInput(item.due_at));
+  };
 
   const semesterBadge = useMemo(() => {
     if (semesterScope === "current") {
@@ -171,6 +216,46 @@ export function DeadlinesView({
     return { missing, dueSoon, upcoming, noDue, completed };
   }, [visibleList]);
 
+  const handleToggleDone = async (item: Assignment, nextDone: boolean) => {
+    setSavingEdit(true);
+    try {
+      await onUpdateAssignment(item.id, { is_done: nextDone });
+    } finally {
+      setSavingEdit(false);
+    }
+  };
+
+  const handleSaveDeadline = async (item: Assignment) => {
+    setSavingEdit(true);
+    try {
+      if (!dueDraft.trim()) {
+        await onUpdateAssignment(item.id, { due_at: null, has_due_time: false });
+      } else {
+        const localDate = new Date(dueDraft);
+        if (!Number.isNaN(localDate.getTime())) {
+          await onUpdateAssignment(item.id, {
+            due_at: localDate.toISOString(),
+            has_due_time: true,
+          });
+        }
+      }
+      setEditingDue(false);
+    } finally {
+      setSavingEdit(false);
+    }
+  };
+
+  const handleClearDeadline = async (item: Assignment) => {
+    setSavingEdit(true);
+    try {
+      await onUpdateAssignment(item.id, { due_at: null, has_due_time: false });
+      setDueDraft("");
+      setEditingDue(false);
+    } finally {
+      setSavingEdit(false);
+    }
+  };
+
   const renderGroup = (title: string, items: Assignment[]) => {
     if (!items.length) return null;
     return (
@@ -180,59 +265,92 @@ export function DeadlinesView({
           <span className="tabular-nums text-xs text-[#52625D]">{items.length}</span>
         </div>
         <div className="divide-y divide-[#D9E0DB] border border-[#D9E0DB] bg-white">
-          {items.map((item) => (
-            <button
-              key={item.id}
-              type="button"
-              onClick={() => setSelectedAssignment(item)}
-              className={`flex w-full flex-col gap-2 border-l-4 ${borderAccent(
-                item.derived_status
-              )} px-4 py-3.5 text-left transition-colors hover:bg-[#F7F8F5] sm:flex-row sm:items-center sm:justify-between`}
-            >
-              <div className="min-w-0 flex-1">
-                <div className="flex items-center gap-2">
-                  <span
-                    className="h-2 w-2 shrink-0 rounded-full"
-                    style={{ backgroundColor: getCourseColor(item.course_color_index) }}
-                  />
-                  <span className="truncate text-xs font-medium text-[#52625D]">
-                    {item.course_name}
-                  </span>
+          {items.map((item) => {
+            const isCompleted =
+              item.derived_status === "turned_in" || item.derived_status === "graded";
+            return (
+              <div
+                key={item.id}
+                role="button"
+                tabIndex={0}
+                onClick={() => openDetailDrawer(item)}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter" || e.key === " ") {
+                    e.preventDefault();
+                    openDetailDrawer(item);
+                  }
+                }}
+                className={`flex cursor-pointer flex-col gap-2 border-l-4 ${borderAccent(
+                  item.derived_status
+                )} px-4 py-3.5 text-left transition-colors hover:bg-[#F7F8F5] sm:flex-row sm:items-center sm:justify-between`}
+              >
+                <div className="min-w-0 flex-1">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span
+                      className="h-2 w-2 shrink-0 rounded-full"
+                      style={{ backgroundColor: getCourseColor(item.course_color_index) }}
+                    />
+                    <span className="truncate text-xs font-medium text-[#52625D]">
+                      {item.course_name}
+                    </span>
+                    {item.source === "gmail" ? (
+                      <span className="border border-[#D9E0DB] bg-[#F7F8F5] px-1.5 py-0.5 text-[10px] font-medium text-[#52625D]">
+                        Gmail
+                      </span>
+                    ) : null}
+                  </div>
+                  <p className="mt-1 truncate text-sm font-semibold text-[#14211D]">
+                    {item.title}
+                  </p>
+                  <p className="mt-0.5 text-xs text-[#52625D]">
+                    {formatLocalDeadline(item.due_at, item.has_due_time)}
+                    {item.user_edited_due ? " (edited)" : ""}
+                  </p>
                 </div>
-                <p className="mt-1 truncate text-sm font-semibold text-[#14211D]">
-                  {item.title}
-                </p>
-                <p className="mt-0.5 text-xs text-[#52625D]">
-                  {formatLocalDeadline(item.due_at, item.has_due_time)}
-                </p>
-              </div>
 
-              <div className="flex shrink-0 items-center gap-3 sm:flex-col sm:items-end sm:gap-1">
-                <span
-                  className={`border px-2 py-0.5 text-xs font-medium ${statusColors(
-                    item.derived_status
-                  )}`}
-                >
-                  {statusLabel(item)}
-                </span>
-                {item.due_at &&
-                item.derived_status !== "turned_in" &&
-                item.derived_status !== "graded" ? (
-                  <span
-                    className={`tabular-nums text-xs font-semibold ${
-                      item.derived_status === "missing"
-                        ? "text-[#B91C1C]"
-                        : item.derived_status === "due_soon"
-                          ? "text-[#B45309]"
-                          : "text-[#14211D]"
-                    }`}
-                  >
-                    {formatCountdown(item.due_at, nowMs)}
-                  </span>
-                ) : null}
+                <div className="flex shrink-0 flex-wrap items-center gap-2.5 sm:justify-end">
+                  {!isCompleted ? (
+                    <button
+                      type="button"
+                      disabled={savingEdit}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        void handleToggleDone(item, true);
+                      }}
+                      title="Mark as done"
+                      className="inline-flex items-center gap-1 border border-[#D9E0DB] bg-white px-2.5 py-1 text-xs font-medium text-[#14211D] hover:border-[#0F6B54] hover:text-[#0F6B54] disabled:opacity-50"
+                    >
+                      <Check className="h-3.5 w-3.5" />
+                      <span>Mark done</span>
+                    </button>
+                  ) : null}
+
+                  <div className="flex flex-col items-start sm:items-end">
+                    <span
+                      className={`border px-2 py-0.5 text-xs font-medium ${statusColors(
+                        item.derived_status
+                      )}`}
+                    >
+                      {statusLabel(item)}
+                    </span>
+                    {item.due_at && !isCompleted ? (
+                      <span
+                        className={`tabular-nums mt-1 text-xs font-semibold ${
+                          item.derived_status === "missing"
+                            ? "text-[#B91C1C]"
+                            : item.derived_status === "due_soon"
+                              ? "text-[#B45309]"
+                              : "text-[#14211D]"
+                        }`}
+                      >
+                        {formatCountdown(item.due_at, nowMs)}
+                      </span>
+                    ) : null}
+                  </div>
+                </div>
               </div>
-            </button>
-          ))}
+            );
+          })}
         </div>
       </section>
     );
@@ -290,9 +408,14 @@ export function DeadlinesView({
         {spotlight ? (
           <div className="flex flex-col justify-between gap-4 sm:flex-row sm:items-center">
             <div className="min-w-0">
-              <div className="flex items-center gap-2 text-xs font-medium text-[#0F6B54]">
+              <div className="flex flex-wrap items-center gap-2 text-xs font-medium text-[#0F6B54]">
                 <span>Next deadline</span>
                 <span className="text-[#52625D]">in {spotlight.course_name}</span>
+                {spotlight.source === "gmail" ? (
+                  <span className="border border-[#D9E0DB] bg-[#F7F8F5] px-1.5 py-0.5 text-[10px] font-medium text-[#52625D]">
+                    Gmail
+                  </span>
+                ) : null}
               </div>
               <h2 className="mt-1 font-display text-2xl font-medium text-[#14211D]">
                 {spotlight.title}
@@ -311,10 +434,19 @@ export function DeadlinesView({
               >
                 {formatCountdown(spotlight.due_at, nowMs)}
               </div>
-              <div className="flex items-center gap-2">
+              <div className="flex flex-wrap items-center gap-2">
                 <button
                   type="button"
-                  onClick={() => setSelectedAssignment(spotlight)}
+                  disabled={savingEdit}
+                  onClick={() => void handleToggleDone(spotlight, true)}
+                  className="inline-flex items-center gap-1 border border-[#D9E0DB] bg-white px-3 py-1.5 text-xs font-medium text-[#14211D] hover:border-[#0F6B54] hover:text-[#0F6B54] disabled:opacity-50"
+                >
+                  <Check className="h-3.5 w-3.5" />
+                  <span>Mark as done</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => openDetailDrawer(spotlight)}
                   className="border border-[#D9E0DB] bg-[#F7F8F5] px-3 py-1.5 text-xs font-medium text-[#14211D] hover:border-[#0F6B54]"
                 >
                   View details
@@ -326,7 +458,9 @@ export function DeadlinesView({
                     rel="noreferrer"
                     className="inline-flex items-center gap-1.5 bg-[#0F6B54] px-3 py-1.5 text-xs font-medium text-white hover:bg-[#0B5240]"
                   >
-                    <span>Open in Classroom</span>
+                    <span>
+                      {spotlight.source === "gmail" ? "Open in Gmail" : "Open in Classroom"}
+                    </span>
                     <ExternalLink className="h-3.5 w-3.5" />
                   </a>
                 ) : null}
@@ -341,7 +475,7 @@ export function DeadlinesView({
                 No pending deadlines with due dates
               </p>
               <p className="text-xs text-[#52625D]">
-                New assignments from your connected courses will appear here automatically.
+                New assignments from your connected courses and faculty emails will appear here automatically.
               </p>
             </div>
           </div>
@@ -407,7 +541,7 @@ export function DeadlinesView({
 
       {loading ? (
         <div className="mt-8 border border-[#D9E0DB] bg-white p-8 text-center text-sm text-[#52625D]">
-          Loading assignments from Classroom…
+          Loading assignments…
         </div>
       ) : visibleList.length === 0 ? (
         <div className="mt-8 border border-[#D9E0DB] bg-white p-8 text-center">
@@ -451,11 +585,18 @@ export function DeadlinesView({
                   {showCompleted ? (
                     <div className="divide-y divide-[#D9E0DB] border border-t-0 border-[#D9E0DB] bg-white">
                       {groups.completed.map((item) => (
-                        <button
+                        <div
                           key={item.id}
-                          type="button"
-                          onClick={() => setSelectedAssignment(item)}
-                          className="flex w-full items-center justify-between gap-4 px-4 py-3 text-left hover:bg-[#F7F8F5]"
+                          role="button"
+                          tabIndex={0}
+                          onClick={() => openDetailDrawer(item)}
+                          onKeyDown={(e) => {
+                            if (e.key === "Enter" || e.key === " ") {
+                              e.preventDefault();
+                              openDetailDrawer(item);
+                            }
+                          }}
+                          className="flex cursor-pointer items-center justify-between gap-4 px-4 py-3 text-left hover:bg-[#F7F8F5]"
                         >
                           <div className="min-w-0">
                             <p className="truncate text-xs text-[#52625D]">
@@ -465,14 +606,30 @@ export function DeadlinesView({
                               {item.title}
                             </p>
                           </div>
-                          <span
-                            className={`shrink-0 border px-2 py-0.5 text-xs font-medium ${statusColors(
-                              item.derived_status
-                            )}`}
-                          >
-                            {statusLabel(item)}
-                          </span>
-                        </button>
+                          <div className="flex shrink-0 items-center gap-2">
+                            {item.manual_done ? (
+                              <button
+                                type="button"
+                                disabled={savingEdit}
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  void handleToggleDone(item, false);
+                                }}
+                                className="inline-flex items-center gap-1 border border-[#D9E0DB] bg-white px-2 py-0.5 text-xs text-[#52625D] hover:text-[#14211D]"
+                              >
+                                <RotateCcw className="h-3 w-3" />
+                                <span>Mark pending</span>
+                              </button>
+                            ) : null}
+                            <span
+                              className={`border px-2 py-0.5 text-xs font-medium ${statusColors(
+                                item.derived_status
+                              )}`}
+                            >
+                              {statusLabel(item)}
+                            </span>
+                          </div>
+                        </div>
                       ))}
                     </div>
                   ) : null}
@@ -487,7 +644,7 @@ export function DeadlinesView({
       {selectedAssignment ? (
         <div
           className="fixed inset-0 z-40 flex justify-end bg-[#14211D]/30"
-          onClick={() => setSelectedAssignment(null)}
+          onClick={() => setSelectedAssignmentId(null)}
         >
           <aside
             role="dialog"
@@ -498,7 +655,7 @@ export function DeadlinesView({
             <div>
               <div className="flex items-start justify-between gap-4 border-b border-[#D9E0DB] pb-4">
                 <div>
-                  <div className="flex items-center gap-2 text-xs font-medium text-[#52625D]">
+                  <div className="flex flex-wrap items-center gap-2 text-xs font-medium text-[#52625D]">
                     <span
                       className="h-2 w-2 rounded-full"
                       style={{
@@ -508,6 +665,11 @@ export function DeadlinesView({
                       }}
                     />
                     <span>{selectedAssignment.course_name}</span>
+                    {selectedAssignment.source === "gmail" ? (
+                      <span className="border border-[#D9E0DB] bg-[#F7F8F5] px-1.5 py-0.5 text-[10px] font-medium text-[#52625D]">
+                        Gmail
+                      </span>
+                    ) : null}
                   </div>
                   <h2 className="mt-1.5 font-display text-2xl font-medium text-[#14211D]">
                     {selectedAssignment.title}
@@ -515,13 +677,124 @@ export function DeadlinesView({
                 </div>
                 <button
                   type="button"
-                  onClick={() => setSelectedAssignment(null)}
+                  onClick={() => setSelectedAssignmentId(null)}
                   aria-label="Close details"
                   className="border border-[#D9E0DB] p-1.5 text-[#52625D] hover:text-[#14211D]"
                 >
                   <X className="h-4 w-4" />
                 </button>
               </div>
+
+              <div className="mt-4 flex flex-wrap items-center gap-2">
+                {selectedAssignment.derived_status !== "turned_in" &&
+                selectedAssignment.derived_status !== "graded" ? (
+                  <button
+                    type="button"
+                    disabled={savingEdit}
+                    onClick={() => void handleToggleDone(selectedAssignment, true)}
+                    className="inline-flex items-center gap-1.5 bg-[#0F6B54] px-3 py-1.5 text-xs font-medium text-white hover:bg-[#0B5240] disabled:opacity-50"
+                  >
+                    <Check className="h-3.5 w-3.5" />
+                    <span>Mark as done</span>
+                  </button>
+                ) : selectedAssignment.manual_done ? (
+                  <button
+                    type="button"
+                    disabled={savingEdit}
+                    onClick={() => void handleToggleDone(selectedAssignment, false)}
+                    className="inline-flex items-center gap-1.5 border border-[#D9E0DB] bg-white px-3 py-1.5 text-xs font-medium text-[#14211D] hover:border-[#0F6B54] disabled:opacity-50"
+                  >
+                    <RotateCcw className="h-3.5 w-3.5" />
+                    <span>Mark as pending</span>
+                  </button>
+                ) : null}
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    setDueDraft(toLocalDateTimeInput(selectedAssignment.due_at));
+                    setEditingDue((prev) => !prev);
+                  }}
+                  className="inline-flex items-center gap-1.5 border border-[#D9E0DB] bg-[#F7F8F5] px-3 py-1.5 text-xs font-medium text-[#14211D] hover:border-[#0F6B54]"
+                >
+                  <CalendarClock className="h-3.5 w-3.5" />
+                  <span>{editingDue ? "Close deadline editor" : "Edit deadline"}</span>
+                </button>
+
+                {selectedAssignment.source === "gmail" ? (
+                  <>
+                    <button
+                      type="button"
+                      disabled={savingEdit}
+                      onClick={() => {
+                        setSavingEdit(true);
+                        void onReclassifyAssignment(selectedAssignment.id, "material")
+                          .then(() => setSelectedAssignmentId(null))
+                          .finally(() => setSavingEdit(false));
+                      }}
+                      className="inline-flex items-center gap-1.5 border border-[#D9E0DB] bg-white px-3 py-1.5 text-xs font-medium text-[#14211D] hover:border-[#0F6B54] disabled:opacity-50"
+                    >
+                      <BookOpen className="h-3.5 w-3.5" />
+                      <span>Move to Materials</span>
+                    </button>
+                    <button
+                      type="button"
+                      disabled={savingEdit}
+                      onClick={() => {
+                        setSavingEdit(true);
+                        void onReclassifyAssignment(selectedAssignment.id, "announcement")
+                          .then(() => setSelectedAssignmentId(null))
+                          .finally(() => setSavingEdit(false));
+                      }}
+                      className="inline-flex items-center gap-1.5 border border-[#D9E0DB] bg-white px-3 py-1.5 text-xs font-medium text-[#14211D] hover:border-[#0F6B54] disabled:opacity-50"
+                    >
+                      <Megaphone className="h-3.5 w-3.5" />
+                      <span>Move to Announcements</span>
+                    </button>
+                  </>
+                ) : null}
+              </div>
+
+              {editingDue ? (
+                <div className="mt-3 border border-[#0F6B54]/30 bg-[#F7F8F5] p-3.5">
+                  <label className="block text-xs font-medium text-[#14211D]">
+                    Set deadline (local date and time)
+                  </label>
+                  <div className="mt-2 flex flex-wrap items-center gap-2">
+                    <input
+                      type="datetime-local"
+                      value={dueDraft}
+                      onChange={(e) => setDueDraft(e.target.value)}
+                      className="border border-[#D9E0DB] bg-white px-2.5 py-1.5 text-xs text-[#14211D]"
+                    />
+                    <button
+                      type="button"
+                      disabled={savingEdit}
+                      onClick={() => void handleSaveDeadline(selectedAssignment)}
+                      className="bg-[#0F6B54] px-3 py-1.5 text-xs font-medium text-white hover:bg-[#0B5240] disabled:opacity-50"
+                    >
+                      Save deadline
+                    </button>
+                    {selectedAssignment.due_at ? (
+                      <button
+                        type="button"
+                        disabled={savingEdit}
+                        onClick={() => void handleClearDeadline(selectedAssignment)}
+                        className="border border-[#D9E0DB] bg-white px-2.5 py-1.5 text-xs text-[#B91C1C] hover:border-[#B91C1C] disabled:opacity-50"
+                      >
+                        Clear deadline
+                      </button>
+                    ) : null}
+                    <button
+                      type="button"
+                      onClick={() => setEditingDue(false)}
+                      className="border border-[#D9E0DB] bg-white px-2.5 py-1.5 text-xs text-[#52625D]"
+                    >
+                      Cancel
+                    </button>
+                  </div>
+                </div>
+              ) : null}
 
               <dl className="mt-4 grid grid-cols-2 gap-3 border border-[#D9E0DB] bg-[#F7F8F5] p-3.5 text-xs">
                 <div>
@@ -531,6 +804,7 @@ export function DeadlinesView({
                       selectedAssignment.due_at,
                       selectedAssignment.has_due_time
                     )}
+                    {selectedAssignment.user_edited_due ? " (edited)" : ""}
                   </dd>
                 </div>
                 <div>
@@ -550,7 +824,9 @@ export function DeadlinesView({
                   <dd className="tabular-nums mt-0.5 font-medium text-[#14211D]">
                     {selectedAssignment.max_points !== null
                       ? `${selectedAssignment.max_points} pts`
-                      : "Ungraded"}
+                      : selectedAssignment.source === "gmail"
+                        ? "Faculty email"
+                        : "Ungraded"}
                   </dd>
                 </div>
               </dl>
@@ -568,7 +844,7 @@ export function DeadlinesView({
             <div className="mt-6 flex items-center justify-between border-t border-[#D9E0DB] pt-4">
               <button
                 type="button"
-                onClick={() => setSelectedAssignment(null)}
+                onClick={() => setSelectedAssignmentId(null)}
                 className="border border-[#D9E0DB] px-4 py-2 text-xs font-medium text-[#14211D] hover:bg-[#F7F8F5]"
               >
                 Close
@@ -580,7 +856,11 @@ export function DeadlinesView({
                   rel="noreferrer"
                   className="inline-flex items-center gap-2 bg-[#0F6B54] px-4 py-2 text-xs font-medium text-white hover:bg-[#0B5240]"
                 >
-                  <span>Open in Google Classroom</span>
+                  <span>
+                    {selectedAssignment.source === "gmail"
+                      ? "Open in Gmail"
+                      : "Open in Google Classroom"}
+                  </span>
                   <ExternalLink className="h-3.5 w-3.5" />
                 </a>
               ) : null}

@@ -71,6 +71,11 @@ class Settings:
     vapid_subject: str
     log_level: str = "INFO"
     trusted_hosts: list[str] = field(default_factory=lambda: ["localhost", "127.0.0.1"])
+    gemini_api_key: str = ""
+    gemini_model: str = "gemini-2.5-flash"
+    gemini_timeout_seconds: int = 30
+    gemini_adapter: str = "mock"
+    poll_interval_gmail_min: int = 10
 
     @property
     def is_sqlite(self) -> bool:
@@ -120,6 +125,10 @@ def load_settings(env_path: Path | None = None) -> Settings:
     if google_adapter not in {"real", "mock"}:
         google_adapter = "real"
 
+    gemini_adapter = get_val("GEMINI_ADAPTER", "real").lower()
+    if gemini_adapter not in {"real", "mock"}:
+        gemini_adapter = "real"
+
     allowed_suffix = get_val("ALLOWED_EMAIL_SUFFIX", ".edu.in").strip().lower()
 
     return Settings(
@@ -150,6 +159,19 @@ def load_settings(env_path: Path | None = None) -> Settings:
         vapid_subject=get_val("VAPID_SUBJECT", "mailto:admin@example.edu.in"),
         log_level=get_val("LOG_LEVEL", "INFO").upper(),
         trusted_hosts=trusted_hosts,
+        gemini_api_key=get_val("GEMINI_API_KEY", ""),
+        gemini_model=get_val("GEMINI_MODEL", "gemini-2.5-flash") or "gemini-2.5-flash",
+        gemini_timeout_seconds=_parse_int(
+            get_val("GEMINI_TIMEOUT_SECONDS", "30"),
+            default=30,
+            minimum=5,
+        ),
+        gemini_adapter=gemini_adapter,
+        poll_interval_gmail_min=_parse_int(
+            get_val("POLL_INTERVAL_GMAIL_MIN", "10"),
+            default=10,
+            minimum=1,
+        ),
     )
 
 

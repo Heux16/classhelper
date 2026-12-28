@@ -126,6 +126,9 @@ class Course(Base):
     course_state: Mapped[str] = mapped_column(String(64), default="ACTIVE", nullable=False)
     color_index: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
     semester: Mapped[str | None] = mapped_column(String(64), index=True, nullable=True)
+    source: Mapped[str] = mapped_column(String(32), default="classroom", index=True, nullable=False)
+    faculty_email: Mapped[str | None] = mapped_column(String(320), nullable=True)
+    subject_keywords: Mapped[str | None] = mapped_column(String(255), nullable=True)
     is_muted: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
     is_removed: Mapped[bool] = mapped_column(Boolean, default=False, index=True, nullable=False)
     updated_at: Mapped[datetime] = mapped_column(
@@ -160,6 +163,7 @@ class Assignment(Base):
     google_coursework_id: Mapped[str] = mapped_column(String(128), nullable=False)
     title: Mapped[str] = mapped_column(String(512), nullable=False)
     description: Mapped[str | None] = mapped_column(Text, nullable=True)
+    source: Mapped[str] = mapped_column(String(32), default="classroom", nullable=False)
     work_type: Mapped[str] = mapped_column(String(64), default="ASSIGNMENT", nullable=False)
     alternate_link: Mapped[str | None] = mapped_column(Text, nullable=True)
     max_points: Mapped[float | None] = mapped_column(Float, nullable=True)
@@ -167,6 +171,8 @@ class Assignment(Base):
         DateTime(timezone=True), index=True, nullable=True
     )
     has_due_time: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    manual_done: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    user_edited_due: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
     submission_state: Mapped[str] = mapped_column(String(64), default="CREATED", nullable=False)
     late: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
     assigned_grade: Mapped[float | None] = mapped_column(Float, nullable=True)
@@ -305,3 +311,27 @@ class PushSubscription(Base):
     )
 
     user: Mapped[User] = relationship(back_populates="push_subscriptions")
+
+
+class GmailProcessedMessage(Base):
+    __tablename__ = "gmail_processed_messages"
+    __table_args__ = (
+        UniqueConstraint(
+            "user_id", "course_id", "gmail_message_id", name="uq_gmail_msg_user_course_id"
+        ),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    user_id: Mapped[int] = mapped_column(
+        ForeignKey("users.id", ondelete="CASCADE"), index=True, nullable=False
+    )
+    course_id: Mapped[int] = mapped_column(
+        ForeignKey("courses.id", ondelete="CASCADE"), index=True, nullable=False
+    )
+    gmail_message_id: Mapped[str] = mapped_column(String(128), nullable=False)
+    sender_email: Mapped[str] = mapped_column(String(320), nullable=False)
+    subject: Mapped[str] = mapped_column(String(512), default="", nullable=False)
+    classification: Mapped[str] = mapped_column(String(32), default="announcement", nullable=False)
+    processed_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=utcnow, nullable=False
+    )

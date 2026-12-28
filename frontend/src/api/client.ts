@@ -12,6 +12,7 @@ export interface AuthUser {
   last_sync_error: string | null;
   unread_count: number;
   allowed_email_suffix: string;
+  gmail_connected?: boolean;
 }
 
 export interface Course {
@@ -24,6 +25,9 @@ export interface Course {
   course_state: string;
   color_index: number;
   semester: string | null;
+  source?: "classroom" | "gmail";
+  faculty_email?: string | null;
+  subject_keywords?: string | null;
   is_muted: boolean;
   is_removed?: boolean;
   active_assignments: number;
@@ -55,6 +59,7 @@ export interface Assignment {
   course_section: string | null;
   course_color_index: number;
   course_semester?: string | null;
+  source?: "classroom" | "gmail";
   google_coursework_id: string;
   title: string;
   description: string | null;
@@ -63,6 +68,8 @@ export interface Assignment {
   max_points: number | null;
   due_at: string | null;
   has_due_time: boolean;
+  manual_done?: boolean;
+  user_edited_due?: boolean;
   submission_state: string;
   late: boolean;
   assigned_grade: number | null;
@@ -143,6 +150,15 @@ export interface SyncStats {
   new_materials: number;
   reminders_sent: number;
   last_synced_at: string;
+  gmail_subjects?: number;
+}
+
+export interface DiscoveredSender {
+  email: string;
+  name: string;
+  sample_subject: string;
+  last_received_at: string;
+  message_count: number;
 }
 
 export class ApiError extends Error {
@@ -227,6 +243,67 @@ export const api = {
         method: "POST",
         body: JSON.stringify(semester !== undefined ? { semester } : {}),
       }
+    ),
+  updateAssignment: (
+    assignmentId: number,
+    patch: {
+      is_done?: boolean;
+      due_at?: string | null;
+      has_due_time?: boolean;
+      title?: string;
+    }
+  ) =>
+    request<Assignment>(`/api/v1/assignments/${assignmentId}`, {
+      method: "PATCH",
+      body: JSON.stringify(patch),
+    }),
+  reclassifyAssignment: (assignmentId: number, target: "material" | "announcement") =>
+    request<{ ok: boolean; target: string; new_id: number }>(
+      `/api/v1/assignments/${assignmentId}/reclassify`,
+      {
+        method: "POST",
+        body: JSON.stringify({ target }),
+      }
+    ),
+  discoverGmailSenders: () =>
+    request<{ items: DiscoveredSender[] }>("/api/v1/gmail/discover-senders"),
+  createGmailSubject: (payload: {
+    name: string;
+    faculty_email: string;
+    semester?: string | null;
+    subject_keywords?: string | null;
+  }) =>
+    request<{ course: Course; sync: Record<string, unknown> }>("/api/v1/gmail/subjects", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+  updateGmailSubject: (
+    courseId: number,
+    patch: {
+      name?: string;
+      faculty_email?: string;
+      subject_keywords?: string | null;
+      semester?: string | null;
+      is_muted?: boolean;
+    }
+  ) =>
+    request<Course>(`/api/v1/gmail/subjects/${courseId}`, {
+      method: "PATCH",
+      body: JSON.stringify(patch),
+    }),
+  triggerGmailSync: () =>
+    request<{
+      skipped: boolean;
+      gmail_subjects: number;
+      new_assignments: number;
+      new_announcements: number;
+      new_materials: number;
+      reminders_sent: number;
+    }>("/api/v1/gmail/sync", { method: "POST" }),
+  rescanGmailSubject: (courseId: number) =>
+    request<{ status: string; course_id: number; stats?: Record<string, unknown> }>(
+      `/api/v1/gmail/subjects/${courseId}/rescan`,
+      { method: "POST" }
     ),
   listAssignments: (params?: {
     courseId?: number | null;

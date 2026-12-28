@@ -25,7 +25,16 @@ CLASSROOM_SCOPES = [
     "https://www.googleapis.com/auth/classroom.coursework.me.readonly",
     "https://www.googleapis.com/auth/classroom.announcements.readonly",
     "https://www.googleapis.com/auth/classroom.courseworkmaterials.readonly",
+    "https://www.googleapis.com/auth/gmail.readonly",
 ]
+
+
+def has_gmail_scope(token_row: OAuthToken | None, settings: Settings) -> bool:
+    if settings.google_adapter == "mock":
+        return True
+    if token_row is None:
+        return False
+    return "gmail.readonly" in (token_row.scope or "")
 
 
 def validate_email_domain(email: str, allowed_suffix: str) -> bool:

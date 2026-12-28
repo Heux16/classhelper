@@ -26,10 +26,13 @@ from app.security import (
     set_session_cookie,
 )
 from app.services.classroom_client import get_classroom_client
+from app.services.gmail_client import get_gmail_client
+from app.services.gmail_sync_service import sync_user_gmail
 from app.services.google_auth import (
     build_authorization_url,
     exchange_code_for_tokens,
     fetch_userinfo,
+    has_gmail_scope,
     validate_email_domain,
 )
 from app.services.sync_service import sync_user_classroom
@@ -59,6 +62,7 @@ async def _background_initial_sync(
     settings: Settings,
     user_id: int,
     classroom_client=None,
+    gmail_client=None,
 ) -> None:
     try:
         async with session_factory() as session:
@@ -71,6 +75,15 @@ async def _background_initial_sync(
                 user,
                 client=classroom_client or get_classroom_client(settings),
             )
+            try:
+                await sync_user_gmail(
+                    session,
+                    settings,
+                    user,
+                    gmail_client=gmail_client or get_gmail_client(settings),
+                )
+            except Exception:
+                logger.warning("Background post-login Gmail sync skipped for user_id=%s", user_id)
     except Exception:
         logger.exception("Background post-login sync failed for user_id=%s", user_id)
 
@@ -119,7 +132,7 @@ async def google_callback(
                 "access_token": "mock-access-token",
                 "refresh_token": "mock-refresh-token",
                 "expires_in": 3600,
-                "scope": "openid email profile",
+                "scope": "openid email profile https://www.googleapis.com/auth/gmail.readonly",
             }
             userinfo = {
                 "sub": "mock-google-sub-001",
@@ -209,9 +222,16 @@ async def google_callback(
 
     factory = getattr(request.app.state, "session_factory", None) or async_session_factory
     custom_client = getattr(request.app.state, "classroom_client", None)
+    custom_gmail = getattr(request.app.state, "gmail_client", None)
     if getattr(request.app.state, "run_post_login_sync", True):
         asyncio.create_task(
-            _background_initial_sync(factory, settings, user.id, classroom_client=custom_client)
+            _background_initial_sync(
+                factory,
+                settings,
+                user.id,
+                classroom_client=custom_client,
+                gmail_client=custom_gmail,
+            )
         )
 
     return response
@@ -225,6 +245,9 @@ async def get_me(
 ) -> dict[str, object]:
     mode, target_sem = await resolve_semester_filter(session, user.id, "current")
     unread_count = await scoped_unread_count(session, user.id, mode, target_sem)
+    token_row = (
+        await session.execute(select(OAuthToken).where(OAuthToken.user_id == user.id))
+    ).scalar_one_or_none()
     last_synced = ensure_utc(user.last_synced_at)
 
     return {
@@ -237,6 +260,7 @@ async def get_me(
         "last_sync_error": user.last_sync_error,
         "unread_count": unread_count,
         "allowed_email_suffix": settings.allowed_email_suffix,
+        "gmail_connected": has_gmail_scope(token_row, settings),
     }
 
 

@@ -97,6 +97,11 @@ export function MaterialsView({
                     style={{ backgroundColor: getCourseColor(item.course_color_index) }}
                   />
                   <span>{item.course_name}</span>
+                  {item.alternate_link?.includes("mail.google.com") ? (
+                    <span className="border border-[#D9E0DB] bg-[#F7F8F5] px-1.5 py-0.5 text-[11px] font-medium text-[#52625D]">
+                      Gmail
+                    </span>
+                  ) : null}
                 </div>
                 <div className="flex items-center gap-3 text-xs text-[#52625D]">
                   <span className="tabular-nums">
@@ -109,7 +114,11 @@ export function MaterialsView({
                       rel="noreferrer"
                       className="inline-flex items-center gap-1 font-medium text-[#0F6B54] hover:underline"
                     >
-                      <span>Open</span>
+                      <span>
+                        {item.alternate_link.includes("mail.google.com")
+                          ? "Open in Gmail"
+                          : "Open"}
+                      </span>
                       <ExternalLink className="h-3 w-3" />
                     </a>
                   ) : null}

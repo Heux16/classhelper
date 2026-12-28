@@ -11,6 +11,7 @@ from sqlalchemy.orm import selectinload
 from app.config import Settings
 from app.database import ensure_utc, utcnow
 from app.models import User
+from app.services.gmail_sync_service import sync_user_gmail
 from app.services.reminder_service import check_reminders_for_user
 from app.services.sync_service import sync_user_classroom
 
@@ -57,7 +58,11 @@ async def run_sync_cycle(
                 await sync_user_classroom(session, settings, user)
             except Exception:
                 # Error is already recorded on user.last_sync_error
-                continue
+                pass
+            try:
+                await sync_user_gmail(session, settings, user)
+            except Exception:
+                logger.warning("Background Gmail sync failed for user_id=%s", user.id, exc_info=True)
 
 
 async def reminder_loop(

@@ -410,9 +410,16 @@ export function SemesterOrganizer({
                       style={{ backgroundColor: getCourseColor(course.color_index) }}
                     />
                     <div className="min-w-0">
-                      <p className="truncate text-sm font-medium text-[#14211D]">
-                        {course.name}
-                      </p>
+                      <div className="flex items-center gap-2">
+                        <p className="truncate text-sm font-medium text-[#14211D]">
+                          {course.name}
+                        </p>
+                        {course.source === "gmail" ? (
+                          <span className="shrink-0 border border-[#D9E0DB] bg-[#F7F8F5] px-1.5 py-0.5 text-[10px] font-medium text-[#52625D]">
+                            Gmail
+                          </span>
+                        ) : null}
+                      </div>
                       {course.section ? (
                         <p className="truncate text-xs text-[#52625D]">
                           {course.section}

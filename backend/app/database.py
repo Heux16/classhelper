@@ -40,6 +40,7 @@ def create_engine_and_sessionmaker(
     connect_args: dict[str, object] = {}
     if cfg.is_sqlite:
         connect_args["check_same_thread"] = False
+        connect_args["timeout"] = 15
 
     engine = create_async_engine(
         cfg.database_url,
@@ -56,7 +57,7 @@ def create_engine_and_sessionmaker(
             cursor = dbapi_connection.cursor()
             cursor.execute("PRAGMA foreign_keys=ON;")
             cursor.execute("PRAGMA journal_mode=WAL;")
-            cursor.execute("PRAGMA busy_timeout=5000;")
+            cursor.execute("PRAGMA busy_timeout=15000;")
             cursor.close()
 
     session_factory = async_sessionmaker(
@@ -90,6 +91,36 @@ def _ensure_semester_columns(sync_conn) -> None:  # type: ignore[no-untyped-def]
             )
             sync_conn.execute(
                 text("CREATE INDEX IF NOT EXISTS ix_courses_is_removed ON courses (is_removed)")
+            )
+        if "source" not in course_cols:
+            sync_conn.execute(
+                text("ALTER TABLE courses ADD COLUMN source VARCHAR(32) NOT NULL DEFAULT 'classroom'")
+            )
+            sync_conn.execute(
+                text("CREATE INDEX IF NOT EXISTS ix_courses_source ON courses (source)")
+            )
+        if "faculty_email" not in course_cols:
+            sync_conn.execute(
+                text("ALTER TABLE courses ADD COLUMN faculty_email VARCHAR(320)")
+            )
+        if "subject_keywords" not in course_cols:
+            sync_conn.execute(
+                text("ALTER TABLE courses ADD COLUMN subject_keywords VARCHAR(255)")
+            )
+
+    if "assignments" in table_names:
+        assign_cols = {col["name"] for col in inspector.get_columns("assignments")}
+        if "source" not in assign_cols:
+            sync_conn.execute(
+                text("ALTER TABLE assignments ADD COLUMN source VARCHAR(32) NOT NULL DEFAULT 'classroom'")
+            )
+        if "manual_done" not in assign_cols:
+            sync_conn.execute(
+                text("ALTER TABLE assignments ADD COLUMN manual_done BOOLEAN NOT NULL DEFAULT 0")
+            )
+        if "user_edited_due" not in assign_cols:
+            sync_conn.execute(
+                text("ALTER TABLE assignments ADD COLUMN user_edited_due BOOLEAN NOT NULL DEFAULT 0")
             )
 
     if "user_preferences" in table_names:

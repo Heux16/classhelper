@@ -74,6 +74,7 @@ async def check_reminders_for_user(
         .where(
             Assignment.user_id == user.id,
             Assignment.due_at.is_not(None),
+            Assignment.manual_done.is_(False),
             Assignment.submission_state.notin_(("TURNED_IN", "RETURNED")),
             Course.is_muted.is_(False),
             Course.is_removed.is_(False),

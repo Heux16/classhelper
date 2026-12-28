@@ -253,8 +253,9 @@ async def sync_user_classroom(
                         assignment.work_type = cw.get("workType") or assignment.work_type
                         assignment.alternate_link = cw.get("alternateLink")
                         assignment.max_points = cw.get("maxPoints")
-                        assignment.due_at = due_at
-                        assignment.has_due_time = has_due_time
+                        if not assignment.user_edited_due:
+                            assignment.due_at = due_at
+                            assignment.has_due_time = has_due_time
                         assignment.submission_state = submission_state
                         assignment.late = is_late
                         assignment.assigned_grade = assigned_grade
@@ -262,7 +263,7 @@ async def sync_user_classroom(
                         assignment.google_creation_time = created_ts
                         assignment.google_update_time = updated_ts
 
-                        if old_due != due_at:
+                        if not assignment.user_edited_due and old_due != due_at:
                             deadline_changes_count += 1
                             if (
                                 not suppress_course

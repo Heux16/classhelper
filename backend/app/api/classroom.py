@@ -1,8 +1,8 @@
 from __future__ import annotations
 
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 import logging
-from typing import Any
+from typing import Any, Literal
 
 import httpx
 from fastapi import APIRouter, Body, Depends, HTTPException, Query, Request, status
@@ -18,7 +18,16 @@ from app.api.preferences import (
 )
 from app.config import Settings
 from app.database import ensure_utc, utcnow
-from app.models import Announcement, Assignment, Course, CourseMaterial, Notification, User
+from app.models import (
+    Announcement,
+    Assignment,
+    Course,
+    CourseMaterial,
+    GmailProcessedMessage,
+    Notification,
+    User,
+)
+from app.services.gmail_sync_service import sync_user_gmail
 from app.services.sync_service import sync_user_classroom
 
 logger = logging.getLogger(__name__)
@@ -41,6 +50,17 @@ class BulkCourseIds(BaseModel):
 
 class CourseRestoreRequest(BaseModel):
     semester: str | None = None
+
+
+class AssignmentPatch(BaseModel):
+    is_done: bool | None = None
+    due_at: str | None = None
+    has_due_time: bool | None = None
+    title: str | None = None
+
+
+class AssignmentReclassify(BaseModel):
+    target: Literal["material", "announcement"]
 
 
 async def _purge_courses(
@@ -79,6 +99,12 @@ async def _purge_courses(
             Notification.course_id.in_(course_ids),
         )
     )
+    await session.execute(
+        delete(GmailProcessedMessage).where(
+            GmailProcessedMessage.user_id == user_id,
+            GmailProcessedMessage.course_id.in_(course_ids),
+        )
+    )
     return len(courses)
 
 
@@ -97,7 +123,7 @@ def _compute_derived_status(
     state = (assignment.submission_state or "CREATED").upper()
     if state == "RETURNED" and assignment.assigned_grade is not None:
         return "graded"
-    if state in {"TURNED_IN", "RETURNED"}:
+    if assignment.manual_done or state in {"TURNED_IN", "RETURNED"}:
         return "turned_in"
     due_at = ensure_utc(assignment.due_at)
     if due_at is None:
@@ -109,6 +135,42 @@ def _compute_derived_status(
     return "upcoming"
 
 
+def _serialize_assignment(
+    assignment: Assignment,
+    course: Course,
+    now: datetime,
+) -> dict[str, Any]:
+    due_at = ensure_utc(assignment.due_at)
+    created_at = ensure_utc(assignment.google_creation_time or assignment.first_seen_at)
+    updated_at = ensure_utc(assignment.google_update_time or assignment.updated_at)
+    return {
+        "id": assignment.id,
+        "course_id": course.id,
+        "course_name": course.name,
+        "course_section": course.section,
+        "course_color_index": course.color_index,
+        "course_semester": course.semester,
+        "source": assignment.source,
+        "google_coursework_id": assignment.google_coursework_id,
+        "title": assignment.title,
+        "description": assignment.description,
+        "work_type": assignment.work_type,
+        "alternate_link": assignment.alternate_link or course.alternate_link,
+        "max_points": assignment.max_points,
+        "due_at": due_at.isoformat() if due_at else None,
+        "has_due_time": assignment.has_due_time,
+        "manual_done": assignment.manual_done,
+        "user_edited_due": assignment.user_edited_due,
+        "submission_state": assignment.submission_state,
+        "late": assignment.late,
+        "assigned_grade": assignment.assigned_grade,
+        "derived_status": _compute_derived_status(assignment, now),
+        "attachments": assignment.attachments_json or [],
+        "created_at": created_at.isoformat() if created_at else None,
+        "updated_at": updated_at.isoformat() if updated_at else None,
+    }
+
+
 @router.post("/sync")
 async def trigger_sync(
     request: Request,
@@ -117,8 +179,9 @@ async def trigger_sync(
     settings: Settings = Depends(get_app_settings),
 ) -> dict[str, Any]:
     client = getattr(request.app.state, "classroom_client", None)
+    gmail_client = getattr(request.app.state, "gmail_client", None)
     try:
-        return await sync_user_classroom(session, settings, user, client=client)
+        stats = await sync_user_classroom(session, settings, user, client=client)
     except httpx.HTTPStatusError as exc:
         raise HTTPException(
             status_code=status.HTTP_502_BAD_GATEWAY,
@@ -129,6 +192,24 @@ async def trigger_sync(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail=str(exc),
         ) from exc
+
+    try:
+        gmail_stats = await sync_user_gmail(
+            session,
+            settings,
+            user,
+            gmail_client=gmail_client,
+        )
+        if not gmail_stats.get("skipped"):
+            stats["new_assignments"] += int(gmail_stats.get("new_assignments", 0))
+            stats["new_announcements"] += int(gmail_stats.get("new_announcements", 0))
+            stats["new_materials"] += int(gmail_stats.get("new_materials", 0))
+            stats["reminders_sent"] += int(gmail_stats.get("reminders_sent", 0))
+            stats["gmail_subjects"] = int(gmail_stats.get("gmail_subjects", 0))
+    except Exception:
+        logger.warning("Gmail sync during /sync failed for user_id=%s", user.id, exc_info=True)
+
+    return stats
 
 
 @router.get("/courses")
@@ -207,6 +288,9 @@ async def list_courses(
                 "course_state": c.course_state,
                 "color_index": c.color_index,
                 "semester": c.semester,
+                "source": c.source,
+                "faculty_email": c.faculty_email,
+                "subject_keywords": c.subject_keywords,
                 "is_muted": c.is_muted,
                 "is_removed": c.is_removed,
                 **c_stats,
@@ -403,35 +487,7 @@ async def list_assignments(
         if normalized_filter == "turned_in" and derived not in {"turned_in", "graded"}:
             continue
 
-        due_at = ensure_utc(assignment.due_at)
-        created_at = ensure_utc(assignment.google_creation_time or assignment.first_seen_at)
-        updated_at = ensure_utc(assignment.google_update_time or assignment.updated_at)
-
-        results.append(
-            {
-                "id": assignment.id,
-                "course_id": course.id,
-                "course_name": course.name,
-                "course_section": course.section,
-                "course_color_index": course.color_index,
-                "course_semester": course.semester,
-                "google_coursework_id": assignment.google_coursework_id,
-                "title": assignment.title,
-                "description": assignment.description,
-                "work_type": assignment.work_type,
-                "alternate_link": assignment.alternate_link or course.alternate_link,
-                "max_points": assignment.max_points,
-                "due_at": due_at.isoformat() if due_at else None,
-                "has_due_time": assignment.has_due_time,
-                "submission_state": assignment.submission_state,
-                "late": assignment.late,
-                "assigned_grade": assignment.assigned_grade,
-                "derived_status": derived,
-                "attachments": assignment.attachments_json or [],
-                "created_at": created_at.isoformat() if created_at else None,
-                "updated_at": updated_at.isoformat() if updated_at else None,
-            }
-        )
+        results.append(_serialize_assignment(assignment, course, now))
 
     def _sort_key(item: dict[str, Any]) -> tuple[int, float, str]:
         derived = item["derived_status"]
@@ -447,6 +503,180 @@ async def list_assignments(
 
     results.sort(key=_sort_key)
     return {"items": results}
+
+
+@router.patch("/assignments/{assignment_id}")
+async def update_assignment(
+    assignment_id: int,
+    payload: AssignmentPatch,
+    user: User = Depends(get_current_user),
+    session: AsyncSession = Depends(get_db_session),
+) -> dict[str, Any]:
+    stmt = (
+        select(Assignment, Course)
+        .join(Course, Assignment.course_id == Course.id)
+        .where(
+            Assignment.id == assignment_id,
+            Assignment.user_id == user.id,
+            Course.is_removed.is_(False),
+        )
+    )
+    row = (await session.execute(stmt)).first()
+    if row is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Assignment not found")
+
+    assignment, course = row
+
+    if "is_done" in payload.model_fields_set and payload.is_done is not None:
+        assignment.manual_done = bool(payload.is_done)
+        if assignment.source == "gmail":
+            assignment.submission_state = "TURNED_IN" if payload.is_done else "CREATED"
+
+    if "due_at" in payload.model_fields_set:
+        raw_due = payload.due_at
+        if raw_due is None or not raw_due.strip():
+            assignment.due_at = None
+            assignment.has_due_time = False
+        else:
+            try:
+                parsed = datetime.fromisoformat(raw_due.strip().replace("Z", "+00:00"))
+            except ValueError as exc:
+                raise HTTPException(
+                    status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                    detail="Invalid deadline timestamp format",
+                ) from exc
+            if parsed.tzinfo is None:
+                parsed = parsed.replace(tzinfo=timezone.utc)
+            else:
+                parsed = parsed.astimezone(timezone.utc)
+            assignment.due_at = parsed
+            if "has_due_time" in payload.model_fields_set and payload.has_due_time is not None:
+                assignment.has_due_time = bool(payload.has_due_time)
+            else:
+                assignment.has_due_time = True
+        assignment.user_edited_due = True
+
+    if "title" in payload.model_fields_set and payload.title is not None:
+        cleaned_title = " ".join(payload.title.split()).strip()
+        if cleaned_title:
+            assignment.title = cleaned_title[:512]
+
+    await session.commit()
+    await session.refresh(assignment)
+    return _serialize_assignment(assignment, course, utcnow())
+
+
+@router.post("/assignments/{assignment_id}/reclassify")
+async def reclassify_assignment(
+    assignment_id: int,
+    payload: AssignmentReclassify,
+    user: User = Depends(get_current_user),
+    session: AsyncSession = Depends(get_db_session),
+) -> dict[str, Any]:
+    stmt = (
+        select(Assignment, Course)
+        .join(Course, Assignment.course_id == Course.id)
+        .where(
+            Assignment.id == assignment_id,
+            Assignment.user_id == user.id,
+            Course.is_removed.is_(False),
+        )
+    )
+    row = (await session.execute(stmt)).first()
+    if row is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Assignment not found")
+
+    assignment, course = row
+
+    if payload.target == "material":
+        mat_gid = assignment.google_coursework_id
+        existing_mat = (
+            await session.execute(
+                select(CourseMaterial.id).where(
+                    CourseMaterial.user_id == user.id,
+                    CourseMaterial.google_material_id == mat_gid,
+                )
+            )
+        ).scalar_one_or_none()
+        if existing_mat is not None:
+            mat_gid = f"reclass:{assignment.id}:{mat_gid}"
+
+        new_row: CourseMaterial | Announcement = CourseMaterial(
+            user_id=user.id,
+            course_id=course.id,
+            google_material_id=mat_gid,
+            title=assignment.title,
+            description=assignment.description,
+            alternate_link=assignment.alternate_link,
+            attachments_json=assignment.attachments_json,
+            google_creation_time=assignment.google_creation_time,
+            google_update_time=assignment.google_update_time,
+        )
+    else:
+        ann_gid = assignment.google_coursework_id
+        existing_ann = (
+            await session.execute(
+                select(Announcement.id).where(
+                    Announcement.user_id == user.id,
+                    Announcement.google_announcement_id == ann_gid,
+                )
+            )
+        ).scalar_one_or_none()
+        if existing_ann is not None:
+            ann_gid = f"reclass:{assignment.id}:{ann_gid}"
+
+        title_clean = (assignment.title or "").strip()
+        desc_clean = (assignment.description or "").strip()
+        if (
+            desc_clean
+            and title_clean
+            and desc_clean != title_clean
+            and not desc_clean.startswith(title_clean)
+        ):
+            ann_text = f"{title_clean}\n\n{desc_clean}"
+        else:
+            ann_text = desc_clean or title_clean or "Faculty update"
+
+        new_row = Announcement(
+            user_id=user.id,
+            course_id=course.id,
+            google_announcement_id=ann_gid,
+            text=ann_text,
+            alternate_link=assignment.alternate_link,
+            attachments_json=assignment.attachments_json,
+            google_creation_time=assignment.google_creation_time,
+            google_update_time=assignment.google_update_time,
+        )
+
+    session.add(new_row)
+    await session.flush()
+
+    await session.execute(
+        delete(Notification).where(
+            Notification.user_id == user.id,
+            Notification.entity_type == "assignment",
+            Notification.entity_id == assignment.id,
+        )
+    )
+
+    gmail_prefix = f"gmail:{course.id}:"
+    if assignment.google_coursework_id.startswith(gmail_prefix):
+        msg_id = assignment.google_coursework_id[len(gmail_prefix) :]
+        processed = (
+            await session.execute(
+                select(GmailProcessedMessage).where(
+                    GmailProcessedMessage.user_id == user.id,
+                    GmailProcessedMessage.course_id == course.id,
+                    GmailProcessedMessage.gmail_message_id == msg_id,
+                )
+            )
+        ).scalar_one_or_none()
+        if processed is not None:
+            processed.classification = payload.target
+
+    await session.delete(assignment)
+    await session.commit()
+    return {"ok": True, "target": payload.target, "new_id": new_row.id}
 
 
 @router.get("/announcements")

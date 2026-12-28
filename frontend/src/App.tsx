@@ -380,6 +380,115 @@ export default function App() {
     });
   };
 
+  const handleUpdateAssignment = async (
+    assignmentId: number,
+    patch: { is_done?: boolean; due_at?: string | null; has_due_time?: boolean }
+  ) => {
+    const updated = await api.updateAssignment(assignmentId, patch);
+    await loadWorkspaceData();
+    pushToast({
+      tone: "success",
+      title:
+        "is_done" in patch
+          ? patch.is_done
+            ? `Marked "${updated.title}" as done`
+            : `Marked "${updated.title}" as pending`
+          : "Updated assignment deadline",
+    });
+  };
+
+  const handleReclassifyAssignment = async (
+    assignmentId: number,
+    target: "material" | "announcement"
+  ) => {
+    await api.reclassifyAssignment(assignmentId, target);
+    await loadWorkspaceData();
+    pushToast({
+      tone: "success",
+      title:
+        target === "material" ? "Moved to Materials" : "Moved to Announcements",
+      body: "Reclassified this Gmail item and removed it from Deadlines.",
+    });
+  };
+
+  const handleCreateGmailSubject = async (payload: {
+    name: string;
+    faculty_email: string;
+    semester?: string | null;
+    subject_keywords?: string | null;
+  }) => {
+    const res = await api.createGmailSubject(payload);
+    await loadWorkspaceData();
+    const isQueued = Boolean(res.sync?.queued);
+    const newItems =
+      Number(res.sync?.new_assignments || 0) +
+      Number(res.sync?.new_announcements || 0) +
+      Number(res.sync?.new_materials || 0);
+    pushToast({
+      tone: "success",
+      title: `Added Gmail subject "${res.course.name}"`,
+      body: isQueued
+        ? "Scanning recent faculty emails in the background — new deadlines and materials will appear automatically."
+        : newItems > 0
+          ? `Imported ${newItems} item${newItems === 1 ? "" : "s"} from recent faculty emails.`
+          : "New emails from this faculty address will sync automatically.",
+    });
+  };
+
+  const handleDiscoverGmailSenders = async () => {
+    const res = await api.discoverGmailSenders();
+    return res.items;
+  };
+
+  const handleSyncGmail = async () => {
+    try {
+      const stats = await api.triggerGmailSync();
+      await loadWorkspaceData();
+      const total =
+        stats.new_assignments + stats.new_announcements + stats.new_materials + stats.reminders_sent;
+      pushToast({
+        tone: "success",
+        title: "Checked faculty Gmail",
+        body:
+          total > 0
+            ? `Imported ${total} new item${total === 1 ? "" : "s"}.`
+            : "No new faculty emails found.",
+      });
+    } catch (err) {
+      pushToast({
+        tone: "error",
+        title: "Gmail check failed",
+        body: err instanceof Error ? err.message : "Could not check Gmail.",
+      });
+    }
+  };
+
+  const handleRescanGmailSubject = async (courseId: number, courseName: string) => {
+    try {
+      const res = await api.rescanGmailSubject(courseId);
+      await loadWorkspaceData();
+      if (res.status === "rescan_started") {
+        pushToast({
+          tone: "success",
+          title: `Re-scanning ${courseName}`,
+          body: "Cleared old items and scanning up to 180 days of faculty emails in the background.",
+        });
+      } else {
+        pushToast({
+          tone: "success",
+          title: `Re-scanned ${courseName}`,
+          body: "Re-imported emails cleanly across all categories.",
+        });
+      }
+    } catch (err) {
+      pushToast({
+        tone: "error",
+        title: `Could not re-scan ${courseName}`,
+        body: err instanceof Error ? err.message : "Re-scan request failed.",
+      });
+    }
+  };
+
   const handleLogout = async () => {
     await api.logout();
     setUser(null);
@@ -442,6 +551,8 @@ export default function App() {
             onOpenOrganizer={() => openOrganizerWithFilter("all")}
             selectedCourseId={selectedCourseId}
             onSelectCourse={setSelectedCourseId}
+            onUpdateAssignment={handleUpdateAssignment}
+            onReclassifyAssignment={handleReclassifyAssignment}
             nowMs={nowMs}
             loading={dataLoading && assignments.length === 0}
           />
@@ -494,6 +605,10 @@ export default function App() {
             onDeleteCourse={handleDeleteCourse}
             onBulkDeleteCourses={handleBulkDeleteCourses}
             onRestoreCourse={handleRestoreCourse}
+            onCreateGmailSubject={handleCreateGmailSubject}
+            onDiscoverGmailSenders={handleDiscoverGmailSenders}
+            onSyncGmail={handleSyncGmail}
+            onRescanGmailSubject={handleRescanGmailSubject}
             onLogout={() => void handleLogout()}
           />
         ) : null}
